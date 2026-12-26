@@ -8,7 +8,8 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from .legacy import slides
+from .legacy import presentation
+from .charts import read_sheets
 
 
 def binary_sheets(data):
@@ -104,9 +105,9 @@ def read(path):
         if sheet == deck:
             raise ValueError("ambiguous or unknown CFB streams")
         if sheet:
-            return dict(out, format="BIFF", sheets=binary_sheets(data),
+            return dict(out, format="BIFF", sheets=read_sheets(cfb, data, binary_sheets),
                         warning="formula results only")
-        return dict(out, format="PPT", slides=slides(cfb))
+        return dict(out, format="PPT", **presentation(cfb))
     if data.startswith(b"PK"):
         with ZipFile(io.BytesIO(data)) as z:
             names = z.namelist()

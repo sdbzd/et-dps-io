@@ -1,0 +1,18 @@
+[package]
+name = "et-dps-io"
+version = "0.2.0-alpha.1"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+calamine = { version = "0.41", features = ["chrono"] }
+cfb = "0.17"
+serde_json = "1"
+anyhow = "1"
+roxmltree = "0.21"
+zip = {version="9.1",default-features=false,features=["deflate"]}
+
+[profile.release]
+strip = true
+codegen-units = 16

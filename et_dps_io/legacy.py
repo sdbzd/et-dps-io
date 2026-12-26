@@ -57,23 +57,53 @@ def directory(data, current):
         pos = prev
 
 
-def slides(cfb):
+def presentation(cfb):
     data = memoryview(cfb.get_named_stream("PowerPoint Document"))
     objects, root = directory(data, cfb.get_named_stream("Current User"))
     document = record(data, objects[root], 1000)[2]
-    pages = []
+    pages, masters, notes = [], [], {}
+    size = None
+    seen = set()
     for flags, kind, body in children(document):
-        if kind != 4080 or flags >> 4 != 0:
+        if kind == 1001:
+            size = list(unpack_from("<ii", body))
+        group = flags >> 4
+        if kind != 4080 or group > 2:
             continue
         page = None
         for _, tag, payload in children(body):
             if tag == 1011:
                 ref, = unpack_from("<I", payload)
-                slide = record(data, objects[ref], 1006)[2]
-                page = dict(id=unpack_from("<I", payload, 12)[0],
-                            outline=[], drawing=list(text_atoms(slide)))
-                pages.append(page)
+                sid, = unpack_from("<I", payload, 12)
+                if (group, sid) in seen:
+                    raise ValueError("duplicate slide ID")
+                seen.add((group, sid))
+                _, typ, slide, _ = record(data, objects[ref])
+                if typ not in ((1006,), (1016, 1006), (1008,))[group]:
+                    raise ValueError("unexpected slide container")
+                page = dict(id=sid, outline=[], drawing=list(text_atoms(slide)))
+                if group == 2:
+                    atom = next(b for _, t, b in children(slide) if t == 1009)
+                    notes[sid] = (unpack_from("<I", atom)[0], page)
+                else:
+                    atom = next(b for _, t, b in children(slide) if t == 1007)
+                    page["layout"], = unpack_from("<I", atom)
+                    page["master_id"], page["notes_id"] = unpack_from("<II", atom, 12)
+                    (pages if group == 0 else masters).append(page)
             elif tag in (4000, 4008) and page is not None:
                 page["outline"].append(bytes(payload).decode(
                     "utf-16le" if tag == 4000 else "latin1"))
-    return pages
+    if size is None:
+        raise ValueError("missing document atom")
+    for page in pages:
+        page["notes"] = []
+        if page["notes_id"]:
+            owner, note = notes[page["notes_id"]]
+            if owner != page["id"]:
+                raise ValueError("mismatched notes slide")
+            page["notes"] = note["outline"] + note["drawing"]
+    return dict(slides=pages, masters=masters, size_master_units=size)
+
+
+def slides(cfb):
+    return presentation(cfb)["slides"]

@@ -112,3 +112,52 @@ class External(unittest.TestCase):
 
     def test_colour(self):
         self.assertIn("it’s in black",self.get("Single_Coloured_Page.ppt")["slides"][0]["outline"][0])
+
+    def test_chart_presets(self):
+        for file in ("case6.et", "case14.et"):
+            with self.subTest(file=file):
+                sheets = self.get(file)["sheets"]
+                self.assertEqual(len(sheets), 25)
+                self.assertTrue(all(s["kind"] == "ChartSheet" for s in sheets))
+                self.assertEqual(sheets[0]["name"], "水晶饼图二")
+                charts = [c for s in sheets for c in s["charts"]]
+                self.assertEqual(len(charts), 25)
+                self.assertEqual(sum(c["series"] for c in charts), 105)
+                self.assertEqual(sum(len(c["numbers"]) for c in charts), 525)
+                self.assertEqual([pt[3] for pt in charts[0]["numbers"]], [1,5,4,3,2])
+
+    def test_embedded_chart(self):
+        for file in ("case3.et", "case11.et"):
+            s, = self.get(file)["sheets"]
+            self.assertEqual(s["cells"]["C2"]["value"], "一月" if file=="case3.et" else "Jan")
+            self.assertEqual(s["cells"]["C3"]["value"], 48.5)
+            self.assertEqual(len(s["cells"]), 19)
+            self.assertEqual(s["charts"][0]["series"], 3)
+
+    def test_dps_page_links(self):
+        item = self.get("case30.dps")
+        slides = item["slides"]
+        self.assertEqual(len(item["masters"]), 3)
+        self.assertEqual(len(slides), 33)
+        self.assertEqual([s["id"] for s in slides[:4]], [284,260,310,265])
+        self.assertEqual(slides[-1]["id"], 332)
+        self.assertEqual(len(set(s["notes_id"] for s in slides)), 33)
+        self.assertEqual(sum(len(s["drawing"]) for s in slides), 49)
+        self.assertEqual(sum(len(s["notes"]) for s in slides), 33)
+
+    def test_empty_deck_has_master(self):
+        item = self.get("case4.dps")
+        self.assertEqual(item["slides"], [])
+        self.assertEqual(len(item["masters"]), 1)
+
+    def test_nonsequential(self):
+        slides = self.get("incorrect_slide_order.ppt")["slides"]
+        self.assertEqual([p["id"] for p in slides], [256,258,257])
+
+    def test_notes_by_id(self):
+        a,b = self.get("basic_test_ppt_file.ppt")["slides"]
+        self.assertIn("page 1",a["notes"][0])
+        self.assertIn("page two",b["notes"][0])
+
+    def test_supplementary_character(self):
+        self.assertIn("𠮟", self.get("54880_chinese.ppt")["slides"][0]["drawing"][0])

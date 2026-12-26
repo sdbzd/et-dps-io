@@ -1,50 +1,65 @@
-# et-dps-io · 0.1.0 开发验证版
+# ET & DPS IO
 
-独立的 WPS 表格和演示读取项目。目标是按版本、样本和功能逐项达到 100% 兼容。当前用 Python 构建只读验证基线，后续可供 Rust 实现做差异回归。原 wpsio 仓库保持独立。
+[![reader-tests](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml/badge.svg)](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml)
 
-## 快速运行
+Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。运行原生程序无需安装 Python、Office 或 WPS。当前为 0.2.0 开发版。
 
-Python 3.12，在项目根目录执行
+## 使用
 
+在 [Actions](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml) 中选择最近一次成功的构建，下载对应系统的产物。解压后可传入多个文件，程序依次向标准输出写入 UTF-8 JSON，每个文件一行。Windows 下建议在命令提示符或 PowerShell 7.4 以上使用重定向。
+
+```console
+et-dps-io.exe report.et meeting.dps > result.jsonl
 ```
-python -m pip install -r requirements.txt
-python -m et_dps_io book.et deck.dps > result.jsonl
-python -m unittest -v test_read.Local
+
+每条记录带文件路径。错误记录包含 error，后续文件继续处理。全成功退出码为 0，任一读取失败返回 1，缺少参数返回 2。当前输出均标记 scope=partial。JSON 包含文件正文，不要把业务文档的结果上传到公开仓库。
+
+从源码构建使用 Rust stable 和 Cargo。库接口为 et_dps_io::read(path) 和 et_dps_io::inspect(bytes)。
+
+```sh
+cargo build --release --locked
+cargo test --locked
 ```
 
-每个文件输出一行 UTF-8 JSON，任一失败返回 1，其余继续。库接口为 `from et_dps_io import read`，传入路径。仅用于受信任的本地样本。输入上限 64 MiB，ZIP 声明展开上限 128 MiB。未完成恶意输入隔离。只读取内容，不调用宏、公式计算或外部办公软件。
+## 读取范围
 
-## 覆盖边界
-
-|内容|已实现|仍待实现或验证|
+| 文件内容 | 已实现 | 主要缺口 |
 |---|---|---|
-|ET / DPS|按内部结构路由，未知结构明确失败|WPS 原生保存样本目前各 0 份，私有记录、版本差异和模板待验证|
-|BIFF 工作簿|表名、顺序、可见性、非空格值、日期、错误、格式编号和合并区域|公式仅缓存值，缺少公式树、完整样式、图表、透视表和打印布局|
-|PPT 二进制|当前编辑链、页面顺序、提纲文字与绘图文本框分开提取|两路文字非视觉阅读顺序，缺少母版、备注、动画、媒体和完整排版|
-|XLSX / PPTX|表格公式文本、基础格式、演示形状及位置、组合、表格、图片类型和备注|公式重算、主题继承、渲染和写回|
+| BIFF8 表格，含 ET、ETT、XLS 样本 | 表名、顺序、可见性、单元格、公式表达式及缓存、定义名称、日期、合并区域、字体与样式索引、行列信息、冻结窗格、图表类型、系列数及部分数值缓存 | 公式重算、格式继承与渲染、条件格式、透视表、完整图形 |
+| 二进制演示，含 DPS、DPT、PPT 样本 | 最新编辑链、页面顺序、尺寸、母版、文本框、提纲、备注关联、形状和原始锚点、图片记录位置与部分格式签名 | 富文本排版、图片与形状完整关联、组合坐标转换、动画、转场、媒体播放 |
+| XLSX | 单元格、公式、日期、可见性、合并区域、定义名称 | 样式和图表尚未对齐 BIFF8 |
+| PPTX | 关系表页序、形状与组合、文本、表格、备注、图片关系 | 主题与母版继承、SmartArt、完整视觉还原 |
 
-所有成功结果均标记 partial。扩展名只记录来源，不证明由 WPS 生成。不支持加密文件。BIFF 日期按工作簿纪元转换。PPTX 坐标为 EMU，组合内使用本地坐标。
+只读，无编辑和写回功能。源文件上限 64 MiB，ZIP 声明展开总量上限 128 MiB，最多 10,000 项。仅对可信本地文件使用，未做恶意文件隔离。加密文件、未知容器和同时声明两种主文档的包会被拒绝。文件扩展名不作为格式证明。
 
-## 回归
+## 兼容性回归
 
-本轮 Linux Python 3.12 通过 7 项本地测试与 7 项外部样本测试。外部输入来自 [Apache POI](https://github.com/apache/poi/tree/trunk/test-data)，未随源码再分发。测试只验证断言覆盖的内容。联网复测时运行
+每次推送、拉取请求及手动运行均在 Windows 和 Linux 编译并测试。Python 是比对工具。外部测试文件按提交和 SHA-256 锁定，仅在测试时下载，仓库及构建产物不包含这些文件。
 
-```
+| 样本组 | 文件数 | 代表性内容 |
+|---|---:|---|
+| ET | 6 | 2 个空白工作簿、2 个带嵌入图表的工作簿、2 个图表预设文件 |
+| ETT | 12 | 16 张表、1,752 个非空单元格、231 处合并区域 |
+| DPS | 10 | 9 个初始化模板，另有 1 份 33 页中文演示 |
+| DPT | 3 | 4 张幻灯片、5 个母版 |
+| XLS / PPT | 18 | Apache POI 公开测试文档，含公式、日期、中文、非连续页序和多种图片 |
+| XLSX / PPTX | 2 | 本地生成，含中文、隐藏表、公式、表格与备注 |
+
+51 份样本用于检查指定字段。不同语言版本可能共享内容，样本量不代表独立功能数量。对比依据是 xlrd、openpyxl、python-pptx 以及项目的 Python 二进制解析器。两套实现可能存在相同遗漏。单元格值与公式缓存通过比对，不保证所有公式表达式等价。形状数量与公式数量是解析统计，不能作为视觉或计算准确率。目标为逐项通过约定测试集，仍需 WPS 真机对照。
+
+```sh
+python -m pip install -r requirements.txt
 python fetch_cases.py
-POI_DIR=poi-cases python -m unittest -v
+export POI_DIR=poi-cases
+export NATIVE_EXE=target/release/et-dps-io
+python -m unittest -v
+python compare.py "$NATIVE_EXE"
 ```
 
-PowerShell 下先执行 `$env:POI_DIR="poi-cases"` 再运行测试。下载脚本按 SHA-256 核对输入。默认 CI 仅运行本地用例。
+PowerShell 使用 $env:POI_DIR 和 $env:NATIVE_EXE 设置对应变量。建议 Python 3.12。未设置变量时，unittest 跳过对应的外部文件或原生程序检查。
 
-## WPS 真机验收
+## Windows WPS 校验
 
-Windows 桌面装有 WPS 表格、演示及可用的 COM 接口时运行
+安装支持 COM 的 WPS 和 pywin32 后运行 python wps_check.py。脚本只打开新建测试副本，尝试查找本机类型库中的原生格式枚举，再另存为 ET、DPS 并检查内容。若本机未公开对应枚举，可传入经该版本确认的 --et-id、--dps-id。需独立确认保存格式。结果保存在新建的 wps-* 目录。此项不包含在云端 CI 通过数内。
 
-```
-python -m pip install pywin32
-python wps_check.py
-```
-
-脚本在新建的 wps-* 目录生成两份测试文件，尝试从已安装类型库查找原生格式枚举，分别另存、关闭副本、读取并生成 report.json。未在 Windows 执行。若类型库没有对应枚举，只能使用当前版本确认的原生格式编号传入 --et-id 和 --dps-id。需核实保存格式，避免把改名的 Office 文件纳入原生样本。脚本不会退出共享 WPS 进程。
-
-首轮门槛为两种格式各自通过中文、顺序和基础内容检查。公式表达式或缓存值任一匹配仅算基础检查。后续按 WPS 版本建立独立样本集，补充公式、日期、隐藏表、图表、母版、图片、动画、备注和大文件。读取成功率、字段一致率、逐页渲染差异分别统计。空样本不计通过，未覆盖项不得标记兼容。原生读写往返和可编辑性另行验收。
+样本清单见 [WPS 文件来源](wps-cases.tsv) 和 [Office 文件摘要](poi.sha256)。解析逻辑参照 [MS-XLS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/) 与 [MS-PPT](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/)。

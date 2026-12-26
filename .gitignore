@@ -2,3 +2,8 @@ __pycache__/
 wps-*/
 .venv/
 poi-cases/
+
+/target/
+/cases/
+
+/dist/
