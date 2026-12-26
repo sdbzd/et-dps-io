@@ -12,7 +12,7 @@ POI = "6776fd3a34045d7cb1b2f9539b34ef9dccddbc59"
 def sources():
     for line in Path("poi.sha256").read_text().splitlines():
         digest, name = line.split()
-        folder = "spreadsheet" if name.endswith(".xls") else "slideshow"
+        folder = "spreadsheet" if name.endswith((".xls", ".xlsx")) else "slideshow"
         yield name, digest, f"apache/poi/{POI}/test-data/{folder}/{name}"
     for line in Path("wps-cases.tsv").read_text(encoding="utf8").splitlines():
         name, digest, repo, rev, path = line.split("\t")

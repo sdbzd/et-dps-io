@@ -1,3 +1,5 @@
+#[path="rules.rs"]
+mod rules;
 use anyhow::{ensure, Context, Result};
 use calamine::{Data, Dimensions, Range, Reader, SheetVisible, Xls, Xlsx};
 use serde_json::{json, Value};
@@ -57,6 +59,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
+    rules:rules::Rules,
     formulas: FormulaInfo,
     styles: BTreeMap<String, u16>,
     rows: Vec<Value>,
@@ -202,6 +205,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
                 let tab = result.tabs.entry(id).or_default();
                 tab.layout(tag, b)?;
                 tab.formulas.parse(tag, b)?;
+                tab.rules.read(tag,b)?;
             } else {
                 result.sources.global(tag, b)?;
                 result.global(tag, b)?;
@@ -306,6 +310,7 @@ where
                 .map(|d| format!("{}:{}", addr(d.start), addr(d.end)))
                 .collect();
             if format == "BIFF" {
+                chart.rules.write(&mut page);
                 page["formula_groups"] = json!(chart.formulas.groups);
                 for (key, meta) in chart.formulas.records {
                     let cell = map.entry(key).or_insert_with(|| json!({}));
