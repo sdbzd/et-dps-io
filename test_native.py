@@ -78,3 +78,35 @@ class Native(unittest.TestCase):
                 dest.writestr(part,value)
         item, = self.invoke(p,status=1)
         self.assertIn("outside package", item["error"])
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "public DPS fixtures")
+    def test_extract_current_images(self):
+        from collections import Counter
+        from xlrd.compdoc import CompDoc
+        from et_dps_io.legacy import children
+        deck=Path(os.environ["POI_DIR"])/"case30.dps"
+        out=self.root/"演示图片"
+        doc,=self.invoke(deck)
+        self.assertEqual(doc["picture_references"],177)
+        self.assertEqual(doc["unresolved_pictures"],0)
+        self.assertEqual(next(s for s in doc["slides"][0]["shapes"] if s["id"]==5121)["picture_refs"][0]["slot"],2)
+        run=subprocess.run([self.exe,"--extract-images",out,deck],capture_output=True,timeout=30)
+        self.assertEqual(run.returncode,0,run.stdout[:100])
+        report=json.loads((out/"manifest.json").read_bytes())
+        self.assertEqual(report["exported"],122)
+        self.assertEqual(report["unresolved"],[])
+        self.assertEqual(sum(len(x["uses"]) for x in report["images"]),177)
+        self.assertEqual(Counter(p.suffix for p in out.iterdir()),{".json":1,".png":116,".gif":1,".jpg":5})
+        ref=list(children(CompDoc(deck.read_bytes()).get_named_stream("Pictures")))
+        for i,entry in enumerate(report["images"]):
+            self.assertEqual(entry["picture_index"],i)
+            self.assertEqual((out/entry["file"]).read_bytes(),ref[i][2][17:])
+        again=subprocess.run([self.exe,"--extract-images",out,deck],capture_output=True,timeout=30)
+        self.assertEqual(again.returncode,1)
+        self.assertEqual(json.loads((out/"manifest.json").read_bytes()),report)
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "public DPT fixture")
+    def test_master_image_reuse(self):
+        item,=self.invoke(Path(os.environ["POI_DIR"])/"case29.dpt")
+        refs=[r for m in item["masters"] for s in m["shapes"] for r in s.get("picture_refs",[])]
+        self.assertEqual([(r["role"],r["picture_index"]) for r in refs],[("fill",0),("fill",0)])

@@ -38,15 +38,12 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         if let Some(name) = book {
             sheet::xls(data, &stream(&mut c, name)?)?
         } else {
+            let pictures=if c.is_stream("/Pictures"){stream(&mut c,"/Pictures")?}else{Vec::new()};
             let mut deck = ppt::read(
                 &stream(&mut c, "/PowerPoint Document")?,
-                &stream(&mut c, "/Current User")?,
+                &stream(&mut c, "/Current User")?,&pictures,
             )?;
-            deck["pictures"] = if c.is_stream("/Pictures") {
-                ppt::pictures(&stream(&mut c, "/Pictures")?)?
-            } else {
-                json!([])
-            };
+            deck["pictures"]=ppt::pictures(&pictures)?;
             deck
         }
     } else if data.starts_with(b"PK") {
@@ -77,4 +74,60 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
     };
     out["scope"] = json!("partial");
     Ok(out)
+}
+
+/// Extract only raster images linked by current slide or master shapes.
+/// The caller supplies a new directory. Never overwrite a previous export.
+pub fn extract_images(source:impl AsRef<Path>,directory:impl AsRef<Path>)->Result<Value>{
+    use std::collections::BTreeMap;
+    use std::fs::{self,File};
+    use std::io::Write;
+    let mut data=Vec::new();
+    File::open(source)?.take(LIMIT+1).read_to_end(&mut data)?;
+    let deck=inspect(&data)?;
+    ensure!(deck["format"]=="PPT","requires a binary DPS, DPT or PPT");
+    let mut compound=cfb::CompoundFile::open(Cursor::new(data.as_slice()))?;
+    let raw=if compound.is_stream("/Pictures"){stream(&mut compound,"/Pictures")?}else{vec![]};
+    let mut linked:BTreeMap<usize,Vec<Value>>=BTreeMap::new();
+    let mut unresolved=vec![];
+    for list in ["slides","masters"]{
+        for (page_number,page) in deck[list].as_array().context("pages")?.iter().enumerate(){
+            for shape in page["shapes"].as_array().context("shapes")?{
+                if let Some(refs)=shape["picture_refs"].as_array(){
+                    for item in refs{
+                        let usage=json!({"collection":list,"number":page_number+1,"id":page["id"],
+                            "shape":shape["id"],"role":item["role"],"slot":item["slot"]});
+                        if let Some(i)=item["picture_index"].as_u64(){linked.entry(i as usize).or_default().push(usage);}
+                        else{unresolved.push(usage);}
+                    }
+                }
+            }
+        }
+    }
+    let root=directory.as_ref();
+    fs::create_dir(root).context("supply a new output directory")?;
+    let mut items=vec![];
+    let mut exported=0;
+    for (index,uses) in linked{
+        let meta=&deck["pictures"][index];
+        let mut item=json!({"picture_index":index,"uses":uses,"encoding":meta["encoding"]});
+        if let (Some(start),Some(size))=(meta["payload_offset"].as_u64(),meta["payload_size"].as_u64()){
+            let bytes=raw.get(start as usize..(start+size) as usize).context("bad picture bounds")?;
+            let suffix=if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){Some("png")}
+                else if bytes.starts_with(&[255,216,255]){Some("jpg")}
+                else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"){Some("gif")}
+                else{None};
+            if let Some(suffix)=suffix{
+                let name=format!("image-{:04}.{suffix}",index+1);
+                File::create_new(root.join(&name))?.write_all(bytes)?;
+                item["file"]=json!(name);
+                item["bytes"]=json!(size);
+                exported+=1;
+            }
+        }
+        items.push(item);
+    }
+    let manifest=json!({"exported":exported,"images":items,"unresolved":unresolved});
+    serde_json::to_writer_pretty(File::create_new(root.join("manifest.json"))?,&manifest)?;
+    Ok(manifest)
 }
