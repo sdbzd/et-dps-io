@@ -110,3 +110,36 @@ class Native(unittest.TestCase):
         item,=self.invoke(Path(os.environ["POI_DIR"])/"case29.dpt")
         refs=[r for m in item["masters"] for s in m["shapes"] for r in s.get("picture_refs",[])]
         self.assertEqual([(r["role"],r["picture_index"]) for r in refs],[("fill",0),("fill",0)])
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "public ET fixtures")
+    def test_chart_references(self):
+        path=Path(os.environ["POI_DIR"])
+        for filename,label in [("case3.et","アジア"),("case11.et","Asia")]:
+            book,=self.invoke(path/filename)
+            sheet,=book["sheets"]
+            chart,=sheet["charts"]
+            series=chart["series_data"]
+            self.assertEqual(len(series),3)
+            self.assertEqual(series[0]["label"]["text"],label)
+            for i,item in enumerate(series,3):
+                self.assertEqual(item["label"]["range"],f"B{i}")
+                self.assertEqual(item["values"],{"source":"cells","sheet":"Sheet1","range":f"C{i}:F{i}"})
+                self.assertEqual(item["categories"]["range"],"C2:F2")
+                self.assertEqual(item["value_count"],4)
+        book,=self.invoke(path/"case20.ett")
+        source=book["sheets"][1]["charts"][0]["series_data"][0]
+        self.assertEqual(source["values"]["sheet"],"sales analysis (2)")
+        self.assertEqual(source["categories"]["range"],"A5:A27")
+        self.assertEqual(source["values"]["range"],"B5:B27")
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "public XLS fixture")
+    def test_shared_formula_groups(self):
+        book,=self.invoke(Path(os.environ["POI_DIR"])/"FormulaEvalTestData.xls")
+        pages=book["sheets"]
+        self.assertEqual(sum(len(s["formula_groups"]) for s in pages),9)
+        self.assertEqual(sum(c.get("formula_info",{}).get("shared",False) for s in pages for c in s["cells"].values()),62)
+        self.assertEqual(pages[1]["formula_groups"],[{"kind":"shared","range":"H4:H14","uses":11}])
+        for i in range(4,15):
+            c=pages[1]["cells"][f"H{i}"]
+            self.assertEqual(c["formula_info"]["anchor"],"H4")
+            self.assertEqual(c["formula"].replace(" ",""),f"=FV(B{i},C{i},D{i},E{i},F{i})")
