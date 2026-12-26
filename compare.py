@@ -39,7 +39,16 @@ def equal_value(a,b):
 def sheet(a,b,counts):
     for key in ("name","state"):
         require(a[key]==b[key], f"{key}: {a[key]!r} != {b[key]!r}")
-    require(a.get("charts",[])==b.get("charts",[]), "chart metadata/cache")
+    require(a.get("charts",[])==[{k:v for k,v in chart.items() if k!="series_data"} for chart in b.get("charts",[])], "chart metadata/cache")
+    for chart in b.get("charts",[]):
+        require(len(chart["series_data"])==chart["series"],"series count")
+        for series in chart["series_data"]:
+            counts["series"]+=1
+            for role in ("label","values","categories","bubbles"):
+                item=series[role]
+                require(item["source"]!="unresolved","chart source")
+                if item["source"]=="cells":
+                    counts["ranges"]+=1
     counts["charts"]+=len(a.get("charts",[]))
     if a.get("kind")=="ChartSheet":
         require(b["kind"]=="ChartSheet" and "cells" not in b, "chart exposed as grid")
@@ -47,6 +56,12 @@ def sheet(a,b,counts):
     require(sorted(a["merges"])==sorted(b["merges"]), "merged ranges")
     counts["merges"]+=len(a["merges"])
     left,right=a["cells"],b["cells"]
+    for c in b["cells"].values():
+        if "formula_info" in c:
+            counts["binary_formulas"]+=1
+            require(bool(c.get("formula","")[1:]),"empty formula")
+            if c["formula_info"]["shared"]:
+                counts["shared"]+=1
     counts["formula_errors"]+=b["unsupported_formulas"]
     counts["formulas"]+=sum("formula" in c for c in right.values())
     diff=[]
@@ -118,6 +133,8 @@ def pictures(path,b,counts):
             require(start+image["payload_size"]==offset, "raster length")
             require(raw[start:].startswith({"png":bytes.fromhex("89504e47"),"gif":b"GIF","jpeg":bytes.fromhex("ffd8ff")}[image["encoding"]]),"raster magic")
         counts["pictures"]+=1
+    require(b["unresolved_pictures"]==0,"unresolved picture link")
+    counts["image_links"]+=b["picture_references"]
     if path.name=="case30.dps":
         require(Counter(x["encoding"] for x in images)=={"png":116,"gif":1,"jpeg":5},"DPS pictures")
 
