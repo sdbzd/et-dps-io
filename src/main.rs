@@ -15,5 +15,9 @@ fn main() -> ExitCode {
         result["file"] = json!(file.to_string_lossy());
         println!("{result}");
     }
-    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

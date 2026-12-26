@@ -1,147 +1,238 @@
 //! PresentationML traversal follows relationships, never ZIP member order.
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
-use serde_json::{json,Value};
-use std::collections::{HashMap,HashSet};
-use std::io::{Cursor,Read};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-type Zip<'a>=ZipArchive<Cursor<&'a [u8]>>;
+type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
-fn xml(zip:&mut Zip,name:&str,budget:&mut u64)->Result<String>{
-    let i=zip.index_for_name(name).with_context(||format!("missing part {name}"))?;
-    let mut s=String::new();
-    zip.by_index(i)?.take((*budget).min(32*1024*1024)+1).read_to_string(&mut s)?;
-    ensure!(s.len()<=32*1024*1024,"part too large");
-    *budget=budget.checked_sub(s.len() as u64).context("XML size limit")?;
+fn xml(zip: &mut Zip, name: &str, budget: &mut u64) -> Result<String> {
+    let i = zip
+        .index_for_name(name)
+        .with_context(|| format!("missing part {name}"))?;
+    let mut s = String::new();
+    zip.by_index(i)?
+        .take((*budget).min(32 * 1024 * 1024) + 1)
+        .read_to_string(&mut s)?;
+    ensure!(s.len() <= 32 * 1024 * 1024, "part too large");
+    *budget = budget
+        .checked_sub(s.len() as u64)
+        .context("XML size limit")?;
     Ok(s)
 }
 
-fn resolve(source:&str,target:&str)->Result<String>{
-    ensure!(!target.contains(':') && !target.contains('\\') && !target.starts_with("//"),"external target");
-    let mut parts=vec![];
+fn resolve(source: &str, target: &str) -> Result<String> {
+    ensure!(
+        !target.contains(':') && !target.contains('\\') && !target.starts_with("//"),
+        "external target"
+    );
+    let mut parts = vec![];
     if !target.starts_with('/') {
         parts.extend(source.split('/'));
         parts.pop();
     }
     for x in target.split('/') {
         match x {
-            "."|""=>(),
-            ".."=>{parts.pop().context("target outside package")?;}
-            s=>parts.push(s)
+            "." | "" => (),
+            ".." => {
+                parts.pop().context("target outside package")?;
+            }
+            s => parts.push(s),
         }
     }
     Ok(parts.join("/"))
 }
 
-fn links(zip:&mut Zip,source:&str,budget:&mut u64)->Result<HashMap<String,(String,String)>>{
-    let (dir,name)=source.rsplit_once('/').context("bad part name")?;
-    let path=format!("{dir}/_rels/{name}.rels");
-    let mut map=HashMap::new();
-    if zip.index_for_name(&path).is_none(){return Ok(map);}
-    let body=xml(zip,&path,budget)?;
-    for r in Document::parse(&body)?.root_element().children().filter(|r|r.is_element()){
-        if r.attribute("TargetMode")==Some("External"){continue;}
-        let typ=r.attribute("Type").context("relationship type")?.rsplit('/').next().unwrap();
-        if !matches!(typ,"slide"|"notesSlide"|"slideMaster"|"slideLayout"|"image"|"chart"){continue;}
-        let target=resolve(source,r.attribute("Target").context("target")?)?;
-        let id=r.attribute("Id").context("relationship ID")?;
-        ensure!(map.insert(id.to_string(),(typ.to_string(),target)).is_none(),"duplicate relationship");
+fn links(
+    zip: &mut Zip,
+    source: &str,
+    budget: &mut u64,
+) -> Result<HashMap<String, (String, String)>> {
+    let (dir, name) = source.rsplit_once('/').context("bad part name")?;
+    let path = format!("{dir}/_rels/{name}.rels");
+    let mut map = HashMap::new();
+    if zip.index_for_name(&path).is_none() {
+        return Ok(map);
+    }
+    let body = xml(zip, &path, budget)?;
+    for r in Document::parse(&body)?
+        .root_element()
+        .children()
+        .filter(|r| r.is_element())
+    {
+        if r.attribute("TargetMode") == Some("External") {
+            continue;
+        }
+        let typ = r
+            .attribute("Type")
+            .context("relationship type")?
+            .rsplit('/')
+            .next()
+            .unwrap();
+        if !matches!(
+            typ,
+            "slide" | "notesSlide" | "slideMaster" | "slideLayout" | "image" | "chart"
+        ) {
+            continue;
+        }
+        let target = resolve(source, r.attribute("Target").context("target")?)?;
+        let id = r.attribute("Id").context("relationship ID")?;
+        ensure!(
+            map.insert(id.to_string(), (typ.to_string(), target))
+                .is_none(),
+            "duplicate relationship"
+        );
     }
     Ok(map)
 }
 
-fn is(n:Node,name:&str)->bool{n.is_element() && n.tag_name().name()==name}
-fn child<'a,'i>(n:Node<'a,'i>,name:&str)->Option<Node<'a,'i>>{
-    n.children().find(|x|is(*x,name))
+fn is(n: Node, name: &str) -> bool {
+    n.is_element() && n.tag_name().name() == name
+}
+fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    n.children().find(|x| is(*x, name))
 }
 
-fn paragraphs(n:Node)->String{
-    n.children().filter(|x|is(*x,"p")).map(|p|{
-        let mut s=String::new();
-        for v in p.descendants().filter(|x|x.is_element()){
-            match v.tag_name().name(){
-                "t"=>s.push_str(v.text().unwrap_or_default()),
-                "br"=>s.push('\u{b}'),
-                "tab"=>s.push('\t'),
-                _=>()
+fn paragraphs(n: Node) -> String {
+    n.children()
+        .filter(|x| is(*x, "p"))
+        .map(|p| {
+            let mut s = String::new();
+            for v in p.descendants().filter(|x| x.is_element()) {
+                match v.tag_name().name() {
+                    "t" => s.push_str(v.text().unwrap_or_default()),
+                    "br" => s.push('\u{b}'),
+                    "tab" => s.push('\t'),
+                    _ => (),
+                }
             }
-        }
-        s
-    }).collect::<Vec<_>>().join("\n")
+            s
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn shapes(parent:Node,depth:u32)->Result<Vec<Value>>{
-    ensure!(depth<40,"group nesting");
-    let mut out=Vec::new();
-    for node in parent.children().filter(|n|n.is_element()){
-        let kind=node.tag_name().name();
-        if !matches!(kind,"sp"|"pic"|"graphicFrame"|"grpSp"|"cxnSp"|"contentPart"){continue;}
-        let info=node.children().find(|n|n.is_element() && n.tag_name().name().starts_with("nv"))
-            .and_then(|n|child(n,"cNvPr"));
-        let mut s=json!({"kind":kind,"name":info.and_then(|n|n.attribute("name")),"id":info.and_then(|n|n.attribute("id"))});
-        let transform=child(node,"xfrm").or_else(||child(node,"spPr").or_else(||child(node,"grpSpPr")).and_then(|p|child(p,"xfrm")));
-        if let Some(x)=transform {
-            let mut coords=vec![];
-            for (tag,key) in [("off","x"),("off","y"),("ext","cx"),("ext","cy")]{
-                coords.push(child(x,tag).and_then(|n|n.attribute(key)).map(str::parse::<i64>).transpose()?);
-            }
-            s["box"]=json!(coords);
-            if let Some(a)=x.attribute("rot"){s["rotation"]=json!(a.parse::<i64>()? as f64/60000.0);}
+fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
+    ensure!(depth < 40, "group nesting");
+    let mut out = Vec::new();
+    for node in parent.children().filter(|n| n.is_element()) {
+        let kind = node.tag_name().name();
+        if !matches!(
+            kind,
+            "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp" | "contentPart"
+        ) {
+            continue;
         }
-        if let Some(body)=child(node,"txBody"){s["text"]=json!(paragraphs(body));}
-        if kind=="grpSp" {s["children"]=Value::Array(shapes(node,depth+1)?);}
-        if kind=="graphicFrame"{
-            if let Some(table)=node.descendants().find(|n|is(*n,"tbl")){
-                let mut rows=vec![];
-                for row in table.children().filter(|n|is(*n,"tr")){
-                    let cells:Vec<_>=row.children().filter(|n|is(*n,"tc")).map(|c|child(c,"txBody").map(paragraphs).unwrap_or_default()).collect();
+        let info = node
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name().starts_with("nv"))
+            .and_then(|n| child(n, "cNvPr"));
+        let mut s = json!({"kind":kind,"name":info.and_then(|n|n.attribute("name")),"id":info.and_then(|n|n.attribute("id"))});
+        let transform = child(node, "xfrm").or_else(|| {
+            child(node, "spPr")
+                .or_else(|| child(node, "grpSpPr"))
+                .and_then(|p| child(p, "xfrm"))
+        });
+        if let Some(x) = transform {
+            let mut coords = vec![];
+            for (tag, key) in [("off", "x"), ("off", "y"), ("ext", "cx"), ("ext", "cy")] {
+                coords.push(
+                    child(x, tag)
+                        .and_then(|n| n.attribute(key))
+                        .map(str::parse::<i64>)
+                        .transpose()?,
+                );
+            }
+            s["box"] = json!(coords);
+            if let Some(a) = x.attribute("rot") {
+                s["rotation"] = json!(a.parse::<i64>()? as f64 / 60000.0);
+            }
+        }
+        if let Some(body) = child(node, "txBody") {
+            s["text"] = json!(paragraphs(body));
+        }
+        if kind == "grpSp" {
+            s["children"] = Value::Array(shapes(node, depth + 1)?);
+        }
+        if kind == "graphicFrame" {
+            if let Some(table) = node.descendants().find(|n| is(*n, "tbl")) {
+                let mut rows = vec![];
+                for row in table.children().filter(|n| is(*n, "tr")) {
+                    let cells: Vec<_> = row
+                        .children()
+                        .filter(|n| is(*n, "tc"))
+                        .map(|c| child(c, "txBody").map(paragraphs).unwrap_or_default())
+                        .collect();
                     rows.push(cells);
                 }
-                s["table"]=json!(rows);
+                s["table"] = json!(rows);
             }
         }
-        if kind=="pic"{
-            s["embed"]=json!(node.descendants().find(|n|is(*n,"blip")).and_then(|n|n.attributes().find(|a|a.name()=="embed").map(|a|a.value())));
+        if kind == "pic" {
+            s["embed"] = json!(node.descendants().find(|n| is(*n, "blip")).and_then(|n| n
+                .attributes()
+                .find(|a| a.name() == "embed")
+                .map(|a| a.value())));
         }
         out.push(s);
     }
     Ok(out)
 }
 
-pub fn read(zip:&mut Zip)->Result<Value>{
-    let mut budget=128*1024*1024;
-    let main="ppt/presentation.xml";
-    let relationships=links(zip,main,&mut budget)?;
-    let s=xml(zip,main,&mut budget)?;
-    let doc=Document::parse(&s)?;
-    let root=doc.root_element();
-    ensure!(is(root,"presentation"),"wrong presentation root");
-    let size=child(root,"sldSz").map(|n|[n.attribute("cx"),n.attribute("cy")]);
-    let mut pages=vec![];
-    let mut ids=HashSet::new();
-    let mut targets=HashSet::new();
-    if let Some(list)=child(root,"sldIdLst"){
-        for entry in list.children().filter(|n|is(*n,"sldId")){
-            let id=entry.attribute("id").context("missing slide id")?.parse::<u32>()?;
-            let rid=entry.attributes().find(|a|a.name()=="id" && a.namespace().is_some()).context("missing slide relationship")?.value();
-            let (kind,path)=relationships.get(rid).context("unresolved slide")?;
-            ensure!(kind=="slide" && ids.insert(id) && targets.insert(path),"invalid slide link");
-            let raw=xml(zip,path,&mut budget)?;
-            let slide=Document::parse(&raw)?;
-            let top=slide.root_element();
-            ensure!(is(top,"sld"),"wrong slide root");
-            let tree=child(top,"cSld").and_then(|n|child(n,"spTree")).context("missing shape tree")?;
-            let mut notes=None;
-            let refs=links(zip,path,&mut budget)?;
-            for (typ,target) in refs.values(){
-                if typ!="notesSlide"{continue;}
-                let n=xml(zip,target,&mut budget)?;
-                let notesdoc=Document::parse(&n)?;
-                for sp in notesdoc.descendants().filter(|x|is(*x,"sp")){
-                    if sp.descendants().any(|x|is(x,"ph") && x.attribute("type")==Some("body")){
-                        if notes.is_some(){bail!("multiple notes bodies");}
-                        notes=child(sp,"txBody").map(paragraphs);
+pub fn read(zip: &mut Zip) -> Result<Value> {
+    let mut budget = 128 * 1024 * 1024;
+    let main = "ppt/presentation.xml";
+    let relationships = links(zip, main, &mut budget)?;
+    let s = xml(zip, main, &mut budget)?;
+    let doc = Document::parse(&s)?;
+    let root = doc.root_element();
+    ensure!(is(root, "presentation"), "wrong presentation root");
+    let size = child(root, "sldSz").map(|n| [n.attribute("cx"), n.attribute("cy")]);
+    let mut pages = vec![];
+    let mut ids = HashSet::new();
+    let mut targets = HashSet::new();
+    if let Some(list) = child(root, "sldIdLst") {
+        for entry in list.children().filter(|n| is(*n, "sldId")) {
+            let id = entry
+                .attribute("id")
+                .context("missing slide id")?
+                .parse::<u32>()?;
+            let rid = entry
+                .attributes()
+                .find(|a| a.name() == "id" && a.namespace().is_some())
+                .context("missing slide relationship")?
+                .value();
+            let (kind, path) = relationships.get(rid).context("unresolved slide")?;
+            ensure!(
+                kind == "slide" && ids.insert(id) && targets.insert(path),
+                "invalid slide link"
+            );
+            let raw = xml(zip, path, &mut budget)?;
+            let slide = Document::parse(&raw)?;
+            let top = slide.root_element();
+            ensure!(is(top, "sld"), "wrong slide root");
+            let tree = child(top, "cSld")
+                .and_then(|n| child(n, "spTree"))
+                .context("missing shape tree")?;
+            let mut notes = None;
+            let refs = links(zip, path, &mut budget)?;
+            for (typ, target) in refs.values() {
+                if typ != "notesSlide" {
+                    continue;
+                }
+                let n = xml(zip, target, &mut budget)?;
+                let notesdoc = Document::parse(&n)?;
+                for sp in notesdoc.descendants().filter(|x| is(*x, "sp")) {
+                    if sp
+                        .descendants()
+                        .any(|x| is(x, "ph") && x.attribute("type") == Some("body"))
+                    {
+                        if notes.is_some() {
+                            bail!("multiple notes bodies");
+                        }
+                        notes = child(sp, "txBody").map(paragraphs);
                     }
                 }
             }
@@ -152,8 +243,11 @@ pub fn read(zip:&mut Zip)->Result<Value>{
 }
 
 #[test]
-fn normalize(){
-    assert_eq!(resolve("ppt/slides/slide1.xml","../notesSlides/notesSlide1.xml").unwrap(),"ppt/notesSlides/notesSlide1.xml");
-    assert!(resolve("ppt/presentation.xml","../../secret").is_err());
-    assert!(resolve("ppt/presentation.xml","https://example.org").is_err());
+fn normalize() {
+    assert_eq!(
+        resolve("ppt/slides/slide1.xml", "../notesSlides/notesSlide1.xml").unwrap(),
+        "ppt/notesSlides/notesSlide1.xml"
+    );
+    assert!(resolve("ppt/presentation.xml", "../../secret").is_err());
+    assert!(resolve("ppt/presentation.xml", "https://example.org").is_err());
 }

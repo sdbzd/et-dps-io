@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import xlrd
+from xlrd.compdoc import CompDoc
+from et_dps_io.legacy import children
 
 from et_dps_io import read
 from fetch_cases import sources
@@ -54,6 +57,9 @@ def sheet(a,b,counts):
             ok=x["value"]==y.get("formula")
         else:
             ok=x is not None and "value" in y and equal_value(x["value"],y["value"])
+        if x and "style" in x and "charts" in a:
+            require(x["style"]==y.get("style"),f"{pos} style index")
+            counts["styled_cells"]+=1
         if not ok:
             diff.append((pos,x and x["value"],y.get("value")))
     require(not diff,f"{len(diff)} differing cells: {diff[:3]}")
@@ -78,6 +84,44 @@ def native(exe,path):
     return json.loads(run.stdout)
 
 
+def biff_styles(path,b,counts):
+    if any(x["kind"]=="ChartSheet" for x in b["sheets"]):
+        return
+    book=xlrd.open_workbook(str(path),formatting_info=True)
+    require(len(b["styles"])==len(book.xf_list),"XF count")
+    for xf,s in zip(book.xf_list,b["styles"]):
+        require((xf.font_index,xf.format_key,xf.alignment.hor_align,xf.alignment.vert_align)==
+                (s["font"],s["number_format"],s["horizontal"],s["vertical"]),"XF fields")
+        counts["xf"]+=1
+    for i,f in enumerate(book.font_list):
+        if i==4:
+            continue
+        s=b["fonts"][i]
+        require((f.name,f.height,f.weight)==(s["name"],s["height_twips"],s["weight"]),"font")
+        counts["fonts"]+=1
+    for sheet,tab in zip(book.sheets(),b["sheets"]):
+        for row in tab["rows"]:
+            ref=sheet.rowinfo_map[row["row"]]
+            require((bool(ref.hidden),ref.height)==(row["hidden"],row["height_twips"]),"row layout")
+            counts["rows"]+=1
+
+
+def pictures(path,b,counts):
+    raw=CompDoc(path.read_bytes()).get_named_stream("Pictures") or b""
+    images=b["pictures"]
+    offset=0
+    for image,(_,_,body) in zip(images,children(raw),strict=True):
+        require(image["record_offset"]==offset and image["record_size"]==len(body)+8,"picture bounds")
+        offset+=len(body)+8
+        if image["encoding"] in ("png","jpeg","gif"):
+            start=image["payload_offset"]
+            require(start+image["payload_size"]==offset, "raster length")
+            require(raw[start:].startswith({"png":bytes.fromhex("89504e47"),"gif":b"GIF","jpeg":bytes.fromhex("ffd8ff")}[image["encoding"]]),"raster magic")
+        counts["pictures"]+=1
+    if path.name=="case30.dps":
+        require(Counter(x["encoding"] for x in images)=={"png":116,"gif":1,"jpeg":5},"DPS pictures")
+
+
 def compare(exe,path,counts):
     a,b=read(path),native(exe,path)
     require(a["format"]==b["format"],"format")
@@ -86,8 +130,11 @@ def compare(exe,path,counts):
         for x,y in zip(a["sheets"],b["sheets"]):
             sheet(x,y,counts)
         counts["sheets"]+=len(a["sheets"])
+        if a["format"]=="BIFF":
+            biff_styles(path,b,counts)
     elif a["format"]=="PPT":
         presentation(a,b,counts)
+        pictures(path,b,counts)
     else:
         require(len(a["slides"])==len(b["slides"]),"slide count")
         for x,y in zip(a["slides"],b["slides"]):
@@ -113,7 +160,7 @@ def main(exe):
                 print("DIFF",path.name,repr(e)[:400])
                 failures.append(path.name)
         print("Compared",len(paths),"failed",len(failures),dict(counts))
-        return int(bool(failures))
+        return int(bool(failures) or counts["formula_errors"]!=0)
 
 
 if __name__=="__main__":

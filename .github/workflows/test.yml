@@ -22,6 +22,12 @@ jobs:
         run: |
           cargo fmt
           python -c "import glob,zlib,base64; [print('FMT='+p+':'+base64.b64encode(zlib.compress(open(p,'rb').read())).decode()) for p in glob.glob('src/*.rs')]"
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-readers-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked
       - run: cargo build --locked
       - run: python fetch_cases.py
