@@ -73,7 +73,15 @@ pub(super) fn links(
             .unwrap();
         if !matches!(
             typ,
-            "slide" | "notesSlide" | "slideMaster" | "slideLayout" | "image" | "chart" | "drawing" | "worksheet" | "chartsheet"
+            "slide"
+                | "notesSlide"
+                | "slideMaster"
+                | "slideLayout"
+                | "image"
+                | "chart"
+                | "drawing"
+                | "worksheet"
+                | "chartsheet"
         ) {
             continue;
         }
@@ -157,8 +165,11 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
             s["children"] = Value::Array(shapes(node, depth + 1)?);
         }
         if kind == "graphicFrame" {
-            if let Some(chart)=node.descendants().find(|n|is(*n,"chart")){
-                s["chart_id"]=json!(chart.attributes().find(|a|a.name()=="id"&&a.namespace().is_some()).map(|a|a.value()));
+            if let Some(chart) = node.descendants().find(|n| is(*n, "chart")) {
+                s["chart_id"] = json!(chart
+                    .attributes()
+                    .find(|a| a.name() == "id" && a.namespace().is_some())
+                    .map(|a| a.value()));
             }
             if let Some(table) = node.descendants().find(|n| is(*n, "tbl")) {
                 let mut rows = vec![];
@@ -194,7 +205,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
     ensure!(is(root, "presentation"), "wrong presentation root");
     let size = child(root, "sldSz").map(|n| [n.attribute("cx"), n.attribute("cy")]);
     let mut pages = vec![];
-    let mut parts=std::collections::BTreeMap::new();
+    let mut parts = std::collections::BTreeMap::new();
     let mut ids = HashSet::new();
     let mut targets = HashSet::new();
     if let Some(list) = child(root, "sldIdLst") {
@@ -240,8 +251,8 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                     }
                 }
             }
-            let mut page_shapes=shapes(tree,0)?;
-            super::charts::slide(zip,&mut budget,&refs,&mut page_shapes,&mut parts)?;
+            let mut page_shapes = shapes(tree, 0)?;
+            super::charts::slide(zip, &mut budget, &refs, &mut page_shapes, &mut parts)?;
             pages.push(json!({"id":id,"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
         }
     }

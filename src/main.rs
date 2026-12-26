@@ -6,15 +6,24 @@ fn main() -> ExitCode {
         eprintln!("usage: et-dps-io FILE ...");
         return ExitCode::from(2);
     }
-    if args.peek().is_some_and(|x|x=="--extract-images"){
+    if args.peek().is_some_and(|x| x == "--extract-images") {
         args.next();
-        let (Some(dir),Some(source),None)=(args.next(),args.next(),args.next()) else {
+        let (Some(dir), Some(source), None) = (args.next(), args.next(), args.next()) else {
             eprintln!("usage: et-dps-io --extract-images NEW_DIRECTORY FILE");
             return ExitCode::from(2);
         };
-        return match et_dps_io::extract_images(source,dir) {
-            Ok(m)=>{println!("{}",json!({"exported":m["exported"],"unresolved":m["unresolved"].as_array().unwrap().len()})); ExitCode::SUCCESS}
-            Err(e)=>{println!("{}",json!({"error":format!("{e:#}")}));ExitCode::FAILURE}
+        return match et_dps_io::extract_images(source, dir) {
+            Ok(m) => {
+                println!(
+                    "{}",
+                    json!({"exported":m["exported"],"unresolved":m["unresolved"].as_array().unwrap().len()})
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                println!("{}", json!({"error":format!("{e:#}")}));
+                ExitCode::FAILURE
+            }
         };
     }
     let mut failed = false;

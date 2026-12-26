@@ -111,23 +111,31 @@ struct Drawing {
 
 // MS-ODRAW OfficeArtBStoreContainer. Keep one entry for every slot, even
 // when the image is inline or unsupported, since references are one-based.
-fn store_entries(document:&[u8])->Result<Vec<Option<(u32,u32,[u8;16])>>>{
-    let mut entries=Vec::new();
-    for group in records(document){
-        let group=group?;
-        if group.tag!=1035 { continue; }
-        for container in records(group.data){
-            let container=container?;
-            if container.tag!=0xf000 {continue;}
-            for store in records(container.data){
-                let store=store?;
-                if store.tag!=0xf001 {continue;}
-                for blob in records(store.data){
-                    let blob=blob?;
-                    let entry=if blob.tag==0xf007 && blob.data.len()>=36{
-                        let b=blob.data;
-                        Some((word(b,28)?,word(b,20)?,b[2..18].try_into()?))
-                    } else {None};
+fn store_entries(document: &[u8]) -> Result<Vec<Option<(u32, u32, [u8; 16])>>> {
+    let mut entries = Vec::new();
+    for group in records(document) {
+        let group = group?;
+        if group.tag != 1035 {
+            continue;
+        }
+        for container in records(group.data) {
+            let container = container?;
+            if container.tag != 0xf000 {
+                continue;
+            }
+            for store in records(container.data) {
+                let store = store?;
+                if store.tag != 0xf001 {
+                    continue;
+                }
+                for blob in records(store.data) {
+                    let blob = blob?;
+                    let entry = if blob.tag == 0xf007 && blob.data.len() >= 36 {
+                        let b = blob.data;
+                        Some((word(b, 28)?, word(b, 20)?, b[2..18].try_into()?))
+                    } else {
+                        None
+                    };
                     entries.push(entry);
                 }
             }
@@ -136,51 +144,72 @@ fn store_entries(document:&[u8])->Result<Vec<Option<(u32,u32,[u8;16])>>>{
     Ok(entries)
 }
 
-fn image_slots(document:&[u8], pictures:&[u8])->Result<Vec<Option<usize>>>{
-    let mut by_offset=HashMap::new();
-    let mut offset=0;
-    for (i,r) in records(pictures).enumerate(){
-        let b=r?.data;
-        by_offset.insert(offset,(i,b));
-        offset+=b.len()+8;
+fn image_slots(document: &[u8], pictures: &[u8]) -> Result<Vec<Option<usize>>> {
+    let mut by_offset = HashMap::new();
+    let mut offset = 0;
+    for (i, r) in records(pictures).enumerate() {
+        let b = r?.data;
+        by_offset.insert(offset, (i, b));
+        offset += b.len() + 8;
     }
-    Ok(store_entries(document)?.into_iter().map(|entry|{
-        let (at,size,uid)=entry?;
-        let (i,blob)=by_offset.get(&(at as usize))?;
-        if blob.len()+8==size as usize && blob.get(..16)==Some(uid.as_slice()){
-            Some(*i)
-        }else{None}
-    }).collect())
+    Ok(store_entries(document)?
+        .into_iter()
+        .map(|entry| {
+            let (at, size, uid) = entry?;
+            let (i, blob) = by_offset.get(&(at as usize))?;
+            if blob.len() + 8 == size as usize && blob.get(..16) == Some(uid.as_slice()) {
+                Some(*i)
+            } else {
+                None
+            }
+        })
+        .collect())
 }
 
-fn properties(record:Record, shape:&mut Value,slots:&[Option<usize>])->Result<()> {
-    let count=(record.flags>>4) as usize;
-    let props=record.data.get(..6*count).context("truncated drawing properties")?;
-    for prop in props.chunks_exact(6){
-        let op=short(prop,0)?;
-        let raw=word(prop,2)?;
-        if op&0x8000!=0 {continue;}
-        let role=match op&0x3fff{
-            0x0104=>"picture",
-            0x0186=>"fill",
-            0x0004=>{shape["rotation_degrees"]=json!(raw as i32 as f64/65536.0);continue;}
-            0x0100..=0x0103=>{
-                let side=["crop_top","crop_bottom","crop_left","crop_right"][(op&3) as usize];
-                shape[side]=json!(raw as i32 as f64/65536.0);
+fn properties(record: Record, shape: &mut Value, slots: &[Option<usize>]) -> Result<()> {
+    let count = (record.flags >> 4) as usize;
+    let props = record
+        .data
+        .get(..6 * count)
+        .context("truncated drawing properties")?;
+    for prop in props.chunks_exact(6) {
+        let op = short(prop, 0)?;
+        let raw = word(prop, 2)?;
+        if op & 0x8000 != 0 {
+            continue;
+        }
+        let role = match op & 0x3fff {
+            0x0104 => "picture",
+            0x0186 => "fill",
+            0x0004 => {
+                shape["rotation_degrees"] = json!(raw as i32 as f64 / 65536.0);
                 continue;
             }
-            _=>continue
+            0x0100..=0x0103 => {
+                let side =
+                    ["crop_top", "crop_bottom", "crop_left", "crop_right"][(op & 3) as usize];
+                shape[side] = json!(raw as i32 as f64 / 65536.0);
+                continue;
+            }
+            _ => continue,
         };
-        if raw==0 || op&0x4000==0 {continue;}
-        let index=slots.get(raw as usize-1).copied().flatten();
-        if shape["picture_refs"].is_null(){shape["picture_refs"]=json!([]);}
-        shape["picture_refs"].as_array_mut().unwrap().push(json!({"role":role,"slot":raw,"picture_index":index}));
+        if raw == 0 || op & 0x4000 == 0 {
+            continue;
+        }
+        let index = slots.get(raw as usize - 1).copied().flatten();
+        if shape["picture_refs"].is_null() {
+            shape["picture_refs"] = json!([]);
+        }
+        shape["picture_refs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":role,"slot":raw,"picture_index":index}));
     }
     Ok(())
 }
 
 // Preserve both native anchor variants. Child positions are in group coordinates.
-fn drawing(d: &[u8], depth: usize, out: &mut Drawing,slots:&[Option<usize>]) -> Result<()> {
+fn drawing(d: &[u8], depth: usize, out: &mut Drawing, slots: &[Option<usize>]) -> Result<()> {
     ensure!(depth <= 40, "record nesting limit");
     let mut shape = None;
     for r in records(d) {
@@ -192,8 +221,10 @@ fn drawing(d: &[u8], depth: usize, out: &mut Drawing,slots:&[Option<usize>]) -> 
                 ensure!(out.shapes.len() < 200_000, "shape limit");
                 shape = Some(json!({"id":word(b,0)?,"type":r.flags>>4,"flags":word(b,4)?}));
             }
-            0xf00b|0xf121|0xf122=>{
-                if let Some(ref mut s)=shape {properties(r,s,slots)?;}
+            0xf00b | 0xf121 | 0xf122 => {
+                if let Some(ref mut s) = shape {
+                    properties(r, s, slots)?;
+                }
             }
             0xf010 | 0xf00f => {
                 if let Some(ref mut s) = shape {
@@ -218,7 +249,7 @@ fn drawing(d: &[u8], depth: usize, out: &mut Drawing,slots:&[Option<usize>]) -> 
             }
             _ if r.flags & 15 == 15 || r.tag == 0xf00d => {
                 let start = out.texts.len();
-                drawing(b, depth + 1, out,slots)?;
+                drawing(b, depth + 1, out, slots)?;
                 if r.tag == 0xf00d {
                     if let Some(ref mut s) = shape {
                         s["drawing_range"] = json!([start, out.texts.len()]);
@@ -240,7 +271,7 @@ fn drawing(d: &[u8], depth: usize, out: &mut Drawing,slots:&[Option<usize>]) -> 
     Ok(())
 }
 
-pub fn read(data: &[u8], current: &[u8],pictures:&[u8]) -> Result<Value> {
+pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
     let (offsets, root) = directory(data, current)?;
     let offset = |id: &u32| {
         offsets
@@ -249,7 +280,7 @@ pub fn read(data: &[u8], current: &[u8],pictures:&[u8]) -> Result<Value> {
             .context("missing persist reference")
     };
     let document = expect(data, offset(&root)?, 1000)?;
-    let slots=image_slots(document,pictures)?;
+    let slots = image_slots(document, pictures)?;
     let mut size = None;
     let mut groups: [Vec<Value>; 3] = Default::default();
     let mut ids = HashSet::new();
@@ -284,7 +315,7 @@ pub fn read(data: &[u8], current: &[u8],pictures:&[u8]) -> Result<Value> {
                 );
                 budget = budget.checked_sub(slide.data.len()).context("page limit")?;
                 let mut d = Drawing::default();
-                drawing(slide.data, 0, &mut d,&slots)?;
+                drawing(slide.data, 0, &mut d, &slots)?;
                 let mut page = json!({"id":id,"outline":[],"drawing":d.texts,"shapes":d.shapes});
                 for atom in records(slide.data) {
                     let a = atom?;
@@ -328,13 +359,16 @@ pub fn read(data: &[u8], current: &[u8],pictures:&[u8]) -> Result<Value> {
         }
         slide["notes"] = Value::Array(content);
     }
-    let mut unresolved=0usize;
-    let mut references=0usize;
-    for page in slides.iter().chain(masters.iter()){
-        for shape in page["shapes"].as_array().unwrap(){
-            if let Some(items)=shape["picture_refs"].as_array(){
-                references+=items.len();
-                unresolved+=items.iter().filter(|v|v["picture_index"].is_null()).count();
+    let mut unresolved = 0usize;
+    let mut references = 0usize;
+    for page in slides.iter().chain(masters.iter()) {
+        for shape in page["shapes"].as_array().unwrap() {
+            if let Some(items) = shape["picture_refs"].as_array() {
+                references += items.len();
+                unresolved += items
+                    .iter()
+                    .filter(|v| v["picture_index"].is_null())
+                    .count();
             }
         }
     }

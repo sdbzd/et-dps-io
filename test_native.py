@@ -219,3 +219,34 @@ class Native(unittest.TestCase):
         self.assertEqual([p["value"] for p in series["categories"]["points"]],["一月","二月"])
         self.assertEqual([p["value"] for p in series["values"]["points"]],["11","17"])
         self.assertEqual(series["label"]["points"][0]["value"],"合计")
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "DPS fixture")
+    def test_mismatched_picture_is_not_exported(self):
+        from xlrd.compdoc import CompDoc
+        from et_dps_io.legacy import children
+        data = bytearray((Path(os.environ["POI_DIR"])/"case30.dps").read_bytes())
+        pics = CompDoc(bytes(data)).get_named_stream("Pictures")
+        uid = next(children(pics))[2][:16]
+        # Change one byte of the first BStore entry's identifier in a test copy.
+        # Its offset still points to a valid image, which must no longer match.
+        marker = bytes.fromhex("07f0240000000606") + uid
+        self.assertEqual(data.count(marker), 1)
+        data[data.index(marker)+8] ^= 1
+        path = self.root/"unresolved.dps"
+        path.write_bytes(data)
+        doc, = self.invoke(path)
+        self.assertEqual(doc["unresolved_pictures"], 3)
+        out = self.root/"images"
+        run = subprocess.run([self.exe, "--extract-images", out, path],
+                             capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout[:150])
+        self.assertEqual(json.loads(run.stdout), {"unresolved":3, "exported":121})
+        self.assertFalse(list(out.glob("image-0001.*")))
+
+    def test_bitmap_export_rejects_spreadsheet(self):
+        out = self.root/"export"
+        run = subprocess.run([self.exe, "--extract-images", out, self.root/"book.xlsx"],
+                             capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("error",json.loads(run.stdout))
+        self.assertFalse(out.exists())

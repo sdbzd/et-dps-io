@@ -57,7 +57,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
-    formulas:FormulaInfo,
+    formulas: FormulaInfo,
     styles: BTreeMap<String, u16>,
     rows: Vec<Value>,
     columns: Vec<Value>,
@@ -72,7 +72,7 @@ struct Tab {
 
 #[derive(Default)]
 struct Biff {
-    sources:Sources,
+    sources: Sources,
     tabs: HashMap<usize, Tab>,
     fonts: Vec<Value>,
     styles: Vec<Value>,
@@ -187,7 +187,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
     let mut sheet = None;
     let mut active = None;
     let mut cache = 0u16;
-    let mut state=ChartState::default();
+    let mut state = ChartState::default();
     while pos + 4 <= data.len() {
         let tag = u16at(&data[pos..]);
         let size = u16at(&data[pos + 2..]) as usize;
@@ -199,11 +199,11 @@ fn biff(data: &[u8]) -> Result<Biff> {
             .context("truncated BIFF record")?;
         if biff8 && depth == 1 && active.is_none() {
             if let Some(id) = sheet {
-                let tab=result.tabs.entry(id).or_default();
+                let tab = result.tabs.entry(id).or_default();
                 tab.layout(tag, b)?;
-                tab.formulas.parse(tag,b)?;
+                tab.formulas.parse(tag, b)?;
             } else {
-                result.sources.global(tag,b)?;
+                result.sources.global(tag, b)?;
                 result.global(tag, b)?;
             }
         }
@@ -223,7 +223,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
                     entry
                         .items
                         .push(json!({"types":[],"series":0,"numbers":[],"series_data":[]}));
-                    state=ChartState::default();
+                    state = ChartState::default();
                     active = Some((id, depth));
                     cache = 0;
                 }
@@ -240,7 +240,9 @@ fn biff(data: &[u8]) -> Result<Biff> {
             _ => {
                 if let Some((id, _)) = active {
                     let chart = result.tabs.get_mut(&id).unwrap().items.last_mut().unwrap();
-                    if biff8 {state.parse(tag,b,chart,&result.sources)?;}
+                    if biff8 {
+                        state.parse(tag, b, chart, &result.sources)?;
+                    }
                     match tag {
                         0x1003 => chart["series"] = json!(chart["series"].as_u64().unwrap() + 1),
                         0x1017..=0x101b | 0x103e..=0x1040 => {
@@ -304,13 +306,13 @@ where
                 .map(|d| format!("{}:{}", addr(d.start), addr(d.end)))
                 .collect();
             if format == "BIFF" {
-                page["formula_groups"]=json!(chart.formulas.groups);
-                for (key,meta) in chart.formulas.records{
-                    let cell=map.entry(key).or_insert_with(||json!({}));
-                    cell["formula_info"]=meta;
+                page["formula_groups"] = json!(chart.formulas.groups);
+                for (key, meta) in chart.formulas.records {
+                    let cell = map.entry(key).or_insert_with(|| json!({}));
+                    cell["formula_info"] = meta;
                     if cell["formula"].is_null() && cell["formula_error"].is_null() {
-                        cell["formula_error"]=json!("missing expression");
-                        errors+=1;
+                        cell["formula_error"] = json!("missing expression");
+                        errors += 1;
                     }
                 }
                 let mut blanks = BTreeMap::new();
@@ -368,123 +370,165 @@ fn column_boundaries() {
 // XTI entries can point at an add-in, another workbook or a sheet range.
 // Only emit a local A1 range when the source is provably one local tab.
 #[derive(Default)]
-struct Sources{
-    books:Vec<bool>,
-    xti:Vec<(u16,u16,u16)>,
-    names:Vec<String>,
+struct Sources {
+    books: Vec<bool>,
+    xti: Vec<(u16, u16, u16)>,
+    names: Vec<String>,
 }
 
 impl Sources {
-    fn global(&mut self,tag:u16,b:&[u8])->Result<()> {
-        match tag{
-            0x85 if b.len()>=8=>self.names.push(string8(&b[7..],b[6] as usize)?),
-            0x1ae=>self.books.push(b.len()==4 && b[2..]==[1,4]),
-            0x17 if b.len()>=2=>{
+    fn global(&mut self, tag: u16, b: &[u8]) -> Result<()> {
+        match tag {
+            0x85 if b.len() >= 8 => self.names.push(string8(&b[7..], b[6] as usize)?),
+            0x1ae => self.books.push(b.len() == 4 && b[2..] == [1, 4]),
+            0x17 if b.len() >= 2 => {
                 // A continued table can split an entry. Keep unresolved slots
                 // unresolved instead of shifting later XTI indices.
-                let n=u16at(b) as usize;
-                ensure!(self.xti.len()+n<=65536,"too many chart reference entries");
-                for i in 0..n{
-                    let triple=if let Some(t)=b.get(2+i*6..8+i*6){
-                        (u16at(t),u16at(&t[2..]),u16at(&t[4..]))
-                    }else{(0xffff,0xffff,0xffff)};
+                let n = u16at(b) as usize;
+                ensure!(
+                    self.xti.len() + n <= 65536,
+                    "too many chart reference entries"
+                );
+                for i in 0..n {
+                    let triple = if let Some(t) = b.get(2 + i * 6..8 + i * 6) {
+                        (u16at(t), u16at(&t[2..]), u16at(&t[4..]))
+                    } else {
+                        (0xffff, 0xffff, 0xffff)
+                    };
                     self.xti.push(triple);
                 }
             }
-            _=>()
+            _ => (),
         }
         Ok(())
     }
-    fn area(&self,t:&[u8])->Option<Value>{
-        let (a,z)=match (*t.first()?,t.len()){
-            (0x3a|0x5a|0x7a,7)=>{
-                let cell=(u16at(&t[3..]),u16at(&t[5..]));
-                (cell,cell)
+    fn area(&self, t: &[u8]) -> Option<Value> {
+        let (a, z) = match (*t.first()?, t.len()) {
+            (0x3a | 0x5a | 0x7a, 7) => {
+                let cell = (u16at(&t[3..]), u16at(&t[5..]));
+                (cell, cell)
             }
-            (0x3b|0x5b|0x7b,11)=>((u16at(&t[3..]),u16at(&t[7..])),(u16at(&t[5..]),u16at(&t[9..]))),
-            _=>return None
+            (0x3b | 0x5b | 0x7b, 11) => (
+                (u16at(&t[3..]), u16at(&t[7..])),
+                (u16at(&t[5..]), u16at(&t[9..])),
+            ),
+            _ => return None,
         };
-        let &(book,first,last)=self.xti.get(u16at(&t[1..]) as usize)?;
-        if first!=last || !*self.books.get(book as usize)? || a.1>255 || z.1>255 || a.0>z.0 || a.1>z.1 {
+        let &(book, first, last) = self.xti.get(u16at(&t[1..]) as usize)?;
+        if first != last
+            || !*self.books.get(book as usize)?
+            || a.1 > 255
+            || z.1 > 255
+            || a.0 > z.0
+            || a.1 > z.1
+        {
             return None;
         }
-        let name=self.names.get(first as usize)?;
-        let cell=|p:(u16,u16)|addr((p.0 as u32,p.1 as u32));
-        let range=if a==z {cell(a)} else {format!("{}:{}",cell(a),cell(z))};
+        let name = self.names.get(first as usize)?;
+        let cell = |p: (u16, u16)| addr((p.0 as u32, p.1 as u32));
+        let range = if a == z {
+            cell(a)
+        } else {
+            format!("{}:{}", cell(a), cell(z))
+        };
         Some(json!({"source":"cells","sheet":name,"range":range}))
     }
 }
 
 #[derive(Default)]
-struct ChartState{
-    depth:usize,
-    series:Option<usize>,
-    last:Option<&'static str>,
+struct ChartState {
+    depth: usize,
+    series: Option<usize>,
+    last: Option<&'static str>,
 }
-impl ChartState{
-    fn parse(&mut self,tag:u16,b:&[u8],chart:&mut Value,src:&Sources)->Result<()>{
-        match tag{
-            0x1003 if b.len()>=8=>{
-                self.series=Some(self.depth+1);
-                self.last=None;
-                chart["series_data"].as_array_mut().context("series list")?.push(json!({
-                    "category_count":u16at(&b[4..]),"value_count":u16at(&b[6..])
-                }));
+impl ChartState {
+    fn parse(&mut self, tag: u16, b: &[u8], chart: &mut Value, src: &Sources) -> Result<()> {
+        match tag {
+            0x1003 if b.len() >= 8 => {
+                self.series = Some(self.depth + 1);
+                self.last = None;
+                chart["series_data"]
+                    .as_array_mut()
+                    .context("series list")?
+                    .push(json!({
+                        "category_count":u16at(&b[4..]),"value_count":u16at(&b[6..])
+                    }));
             }
-            0x1033=>self.depth+=1,
-            0x1034=>{
-                if self.series==Some(self.depth){self.series=None;}
-                self.depth=self.depth.checked_sub(1).context("unexpected chart End")?;
+            0x1033 => self.depth += 1,
+            0x1034 => {
+                if self.series == Some(self.depth) {
+                    self.series = None;
+                }
+                self.depth = self.depth.checked_sub(1).context("unexpected chart End")?;
             }
-            0x1051 if self.series==Some(self.depth)&& b.len()>=8=>{
-                self.last=["label","values","categories","bubbles"].get(b[0] as usize).copied();
-                if let Some(key)=self.last{
-                    let tokens=b.get(8..8+u16at(&b[6..]) as usize).context("chart formula size")?;
-                    let source=match b[1] {
-                        0=>json!({"source":"automatic"}),
-                        1=>json!({"source":"literal"}),
-                        2=>src.area(tokens).unwrap_or_else(||json!({"source":"unresolved"})),
-                        _=>json!({"source":"unresolved"})
+            0x1051 if self.series == Some(self.depth) && b.len() >= 8 => {
+                self.last = ["label", "values", "categories", "bubbles"]
+                    .get(b[0] as usize)
+                    .copied();
+                if let Some(key) = self.last {
+                    let tokens = b
+                        .get(8..8 + u16at(&b[6..]) as usize)
+                        .context("chart formula size")?;
+                    let source = match b[1] {
+                        0 => json!({"source":"automatic"}),
+                        1 => json!({"source":"literal"}),
+                        2 => src
+                            .area(tokens)
+                            .unwrap_or_else(|| json!({"source":"unresolved"})),
+                        _ => json!({"source":"unresolved"}),
                     };
-                    chart["series_data"].as_array_mut().and_then(|a|a.last_mut()).context("series")?[key]=source;
+                    chart["series_data"]
+                        .as_array_mut()
+                        .and_then(|a| a.last_mut())
+                        .context("series")?[key] = source;
                 }
             }
-            0x100d if self.series==Some(self.depth)&&b.len()>=4=>{
-                if let Some(key)=self.last.take(){
-                    let s=string8(&b[3..],b[2] as usize)?;
-                    chart["series_data"].as_array_mut().and_then(|a|a.last_mut()).context("series")?[key]["text"]=json!(s);
+            0x100d if self.series == Some(self.depth) && b.len() >= 4 => {
+                if let Some(key) = self.last.take() {
+                    let s = string8(&b[3..], b[2] as usize)?;
+                    chart["series_data"]
+                        .as_array_mut()
+                        .and_then(|a| a.last_mut())
+                        .context("series")?[key]["text"] = json!(s);
                 }
             }
-            _=>()
+            _ => (),
         }
         Ok(())
     }
 }
 
 #[derive(Default)]
-struct FormulaInfo{
-    records:BTreeMap<String,Value>,
-    groups:Vec<Value>,
+struct FormulaInfo {
+    records: BTreeMap<String, Value>,
+    groups: Vec<Value>,
 }
-impl FormulaInfo{
-    fn parse(&mut self,tag:u16,b:&[u8])->Result<()>{
-        if tag==6 {
-            ensure!(b.len()>=22,"short BIFF formula");
-            let key=addr((u16at(b) as u32,u16at(&b[2..]) as u32));
-            let flags=u16at(&b[14..]);
-            let tokens=b.get(22..22+u16at(&b[20..]) as usize).context("short formula expression")?;
-            let mut info=json!({"flags":flags,"shared":flags&8!=0,"always_calc":flags&1!=0});
-            if tokens.len()==5 && tokens[0]==1{
-                info["anchor"]=json!(addr((u16at(&tokens[1..]) as u32,u16at(&tokens[3..]) as u32)));
+impl FormulaInfo {
+    fn parse(&mut self, tag: u16, b: &[u8]) -> Result<()> {
+        if tag == 6 {
+            ensure!(b.len() >= 22, "short BIFF formula");
+            let key = addr((u16at(b) as u32, u16at(&b[2..]) as u32));
+            let flags = u16at(&b[14..]);
+            let tokens = b
+                .get(22..22 + u16at(&b[20..]) as usize)
+                .context("short formula expression")?;
+            let mut info = json!({"flags":flags,"shared":flags&8!=0,"always_calc":flags&1!=0});
+            if tokens.len() == 5 && tokens[0] == 1 {
+                info["anchor"] = json!(addr((
+                    u16at(&tokens[1..]) as u32,
+                    u16at(&tokens[3..]) as u32
+                )));
             }
-            self.records.insert(key,info);
+            self.records.insert(key, info);
         }
-        if tag==0x4bc || tag==0x221{
-            ensure!(b.len()>=8,"short formula group");
-            let first=addr((u16at(b) as u32,b[4] as u32));
-            let last=addr((u16at(&b[2..]) as u32,b[5] as u32));
-            let mut g=json!({"kind":if tag==0x4bc{"shared"}else{"array"},"range":format!("{first}:{last}")});
-            if tag==0x4bc{g["uses"]=json!(b[7]);}
+        if tag == 0x4bc || tag == 0x221 {
+            ensure!(b.len() >= 8, "short formula group");
+            let first = addr((u16at(b) as u32, b[4] as u32));
+            let last = addr((u16at(&b[2..]) as u32, b[5] as u32));
+            let mut g = json!({"kind":if tag==0x4bc{"shared"}else{"array"},"range":format!("{first}:{last}")});
+            if tag == 0x4bc {
+                g["uses"] = json!(b[7]);
+            }
             self.groups.push(g);
         }
         Ok(())
