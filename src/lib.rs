@@ -5,6 +5,8 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 mod sheet;
+mod ppt;
+mod pptx;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -32,7 +34,7 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         if let Some(name) = book {
             sheet::xls(data, &stream(&mut c, name)?)?
         } else {
-            bail!("presentation module pending")
+            ppt::read(&stream(&mut c,"/PowerPoint Document")?,&stream(&mut c,"/Current User")?)?
         }
     } else if data.starts_with(b"PK") {
         let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
@@ -46,7 +48,7 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         }
         let book = names.contains("xl/workbook.xml");
         ensure!(names.contains("[Content_Types].xml") && book != names.contains("ppt/presentation.xml"), "unknown or ambiguous package");
-        if book { sheet::xlsx(data)? } else { bail!("presentation module pending") }
+        if book { sheet::xlsx(data)? } else { pptx::read(&mut zip)? }
     } else {
         bail!("unknown container");
     };
