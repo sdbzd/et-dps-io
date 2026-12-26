@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
+mod charts;
 mod ppt;
 mod pptx;
 mod sheet;
@@ -65,7 +66,9 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
             "unknown or ambiguous package"
         );
         if book {
-            sheet::xlsx(data)?
+            let mut book=sheet::xlsx(data)?;
+            charts::workbook(&mut zip,&mut book)?;
+            book
         } else {
             pptx::read(&mut zip)?
         }

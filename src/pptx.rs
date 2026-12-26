@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+pub(super) type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
-fn xml(zip: &mut Zip, name: &str, budget: &mut u64) -> Result<String> {
+pub(super) fn xml(zip: &mut Zip, name: &str, budget: &mut u64) -> Result<String> {
     let i = zip
         .index_for_name(name)
         .with_context(|| format!("missing part {name}"))?;
@@ -45,7 +45,7 @@ fn resolve(source: &str, target: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
-fn links(
+pub(super) fn links(
     zip: &mut Zip,
     source: &str,
     budget: &mut u64,
@@ -73,7 +73,7 @@ fn links(
             .unwrap();
         if !matches!(
             typ,
-            "slide" | "notesSlide" | "slideMaster" | "slideLayout" | "image" | "chart"
+            "slide" | "notesSlide" | "slideMaster" | "slideLayout" | "image" | "chart" | "drawing" | "worksheet" | "chartsheet"
         ) {
             continue;
         }
@@ -88,10 +88,10 @@ fn links(
     Ok(map)
 }
 
-fn is(n: Node, name: &str) -> bool {
+pub(super) fn is(n: Node, name: &str) -> bool {
     n.is_element() && n.tag_name().name() == name
 }
-fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(super) fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.children().find(|x| is(*x, name))
 }
 
@@ -157,6 +157,9 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
             s["children"] = Value::Array(shapes(node, depth + 1)?);
         }
         if kind == "graphicFrame" {
+            if let Some(chart)=node.descendants().find(|n|is(*n,"chart")){
+                s["chart_id"]=json!(chart.attributes().find(|a|a.name()=="id"&&a.namespace().is_some()).map(|a|a.value()));
+            }
             if let Some(table) = node.descendants().find(|n| is(*n, "tbl")) {
                 let mut rows = vec![];
                 for row in table.children().filter(|n| is(*n, "tr")) {
@@ -191,6 +194,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
     ensure!(is(root, "presentation"), "wrong presentation root");
     let size = child(root, "sldSz").map(|n| [n.attribute("cx"), n.attribute("cy")]);
     let mut pages = vec![];
+    let mut parts=std::collections::BTreeMap::new();
     let mut ids = HashSet::new();
     let mut targets = HashSet::new();
     if let Some(list) = child(root, "sldIdLst") {
@@ -236,10 +240,12 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                     }
                 }
             }
-            pages.push(json!({"id":id,"shapes":shapes(tree,0)?,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
+            let mut page_shapes=shapes(tree,0)?;
+            super::charts::slide(zip,&mut budget,&refs,&mut page_shapes,&mut parts)?;
+            pages.push(json!({"id":id,"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
         }
     }
-    Ok(json!({"format":"PPTX","slides":pages,"size_emu":size}))
+    Ok(json!({"format":"PPTX","slides":pages,"size_emu":size,"chart_parts":parts}))
 }
 
 #[test]

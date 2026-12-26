@@ -1,0 +1,119 @@
+//! Shared DrawingML chart data. Follow internal relationships only.
+//! Cache points keep their explicit indices and original string precision.
+use super::pptx::{child,is,links,xml,Zip};
+use anyhow::{ensure,Context,Result};
+use roxmltree::{Document,Node};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,HashMap};
+
+fn rid(n:Node)->Option<String>{
+    n.attributes().find(|a|a.name()=="id" && a.namespace().is_some()).map(|a|a.value().to_owned())
+}
+
+fn source(n:Node)->Value{
+    let formula=n.descendants().find(|v|is(*v,"f")).and_then(|v|v.text());
+    let literal=child(n,"v").and_then(|v|v.text());
+    let mut points=vec![];
+    let levels:HashMap<_,_>=n.descendants().filter(|n|is(*n,"lvl")).enumerate().map(|(i,n)|(n.id(),i)).collect();
+    for p in n.descendants().filter(|v|is(*v,"pt")){
+        let v=child(p,"v").and_then(|v|v.text());
+        let level=levels.get(&p.parent().unwrap().id()).copied();
+        points.push(json!({"index":p.attribute("idx").and_then(|s|s.parse::<u32>().ok()),"value":v,"level":level}));
+    }
+    json!({"formula":formula,"literal":literal,"points":points})
+}
+
+fn parse_chart(raw:&str)->Result<Value>{
+    let doc=Document::parse(raw)?;
+    let root=doc.root_element();
+    ensure!(is(root,"chartSpace"),"expected a DrawingML chart");
+    let chart=child(root,"chart").context("chart missing")?;
+    let plot=child(chart,"plotArea").context("plot area missing")?;
+    let mut groups=vec![];
+    for g in plot.children().filter(|x|x.is_element()&&x.tag_name().name().ends_with("Chart")){
+        let mut series=vec![];
+        for item in g.children().filter(|x|is(*x,"ser")){
+            let mut s=json!({"index":child(item,"idx").and_then(|x|x.attribute("val")),
+                            "order":child(item,"order").and_then(|x|x.attribute("val"))});
+            for (key,tag) in [("label","tx"),("categories","cat"),("values","val"),("x","xVal"),("y","yVal"),("bubbles","bubbleSize")]{
+                if let Some(n)=child(item,tag){s[key]=source(n);}
+            }
+            series.push(s);
+        }
+        groups.push(json!({"type":g.tag_name().name(),"series":series}));
+    }
+    Ok(json!({"groups":groups}))
+}
+
+type Links=HashMap<String,(String,String)>;
+type Parts=BTreeMap<String,Value>;
+
+fn attach(zip:&mut Zip,budget:&mut u64,rels:&Links,id:&str,parts:&mut Parts)->Result<Option<String>>{
+    let Some((kind,target))=rels.get(id) else{return Ok(None)};
+    if kind!="chart" {return Ok(None);}
+    if !parts.contains_key(target){
+        let raw=xml(zip,target,budget)?;
+        parts.insert(target.clone(),parse_chart(&raw)?);
+    }
+    Ok(Some(target.clone()))
+}
+
+pub(super) fn workbook(zip:&mut Zip,book:&mut Value)->Result<()>{
+    let mut budget=128*1024*1024;
+    let main="xl/workbook.xml";
+    let rels=links(zip,main,&mut budget)?;
+    let raw=xml(zip,main,&mut budget)?;
+    let doc=Document::parse(&raw)?;
+    let sheets=book["sheets"].as_array_mut().context("workbook sheets")?;
+    let mut parts=Parts::new();
+    let mut index=HashMap::new();
+    for n in doc.descendants().filter(|n|is(*n,"sheet")){
+        if let (Some(name),Some(id))=(n.attribute("name"),rid(n)){
+            index.insert(name,id);
+        }
+    }
+    for sheet in sheets{
+        let Some(id)=sheet["name"].as_str().and_then(|s|index.get(s)) else{continue};
+        let Some((_,path))=rels.get(id) else{continue};
+        let sheet_rels=links(zip,path,&mut budget)?;
+        if !sheet_rels.values().any(|(k,_)|k=="drawing"){continue;}
+        let data=xml(zip,path,&mut budget)?;
+        let xml_sheet=Document::parse(&data)?;
+        for drawing in xml_sheet.descendants().filter(|n|is(*n,"drawing")).filter_map(rid){
+            let Some((kind,target))=sheet_rels.get(&drawing) else{continue};
+            if kind!="drawing"{continue;}
+            let refs=links(zip,target,&mut budget)?;
+            if !refs.values().any(|(k,_)|k=="chart"){continue;}
+            let drawing_xml=xml(zip,target,&mut budget)?;
+            let drawing_doc=Document::parse(&drawing_xml)?;
+            for node in drawing_doc.descendants().filter(|n|is(*n,"chart")){
+                let Some(id)=rid(node) else{continue};
+                let part=attach(zip,&mut budget,&refs,&id,&mut parts)?;
+                sheet["charts"].as_array_mut().context("sheet charts")?.push(json!({"part":part,"relationship":id}));
+            }
+        }
+    }
+    book["chart_parts"]=json!(parts);
+    Ok(())
+}
+
+pub(super) fn slide(zip:&mut Zip,budget:&mut u64,refs:&Links,shapes:&mut [Value],parts:&mut Parts)->Result<()>{
+    for s in shapes{
+        if let Some(id)=s["chart_id"].as_str(){
+            let link=attach(zip,budget,refs,id,parts)?;
+            s["chart_part"]=json!(link);
+        }
+        if let Some(children)=s["children"].as_array_mut(){
+            slide(zip,budget,refs,children,parts)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_data(){
+    let data=parse_chart(r#"<chartSpace><chart><plotArea><lineChart><ser><val><numLit><pt idx="5"><v>1.200</v></pt></numLit></val></ser></lineChart></plotArea></chart></chartSpace>"#).unwrap();
+    let p=&data["groups"][0]["series"][0]["values"]["points"][0];
+    assert_eq!(p["index"],5);
+    assert_eq!(p["value"],"1.200");
+}

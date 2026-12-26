@@ -143,3 +143,79 @@ class Native(unittest.TestCase):
             c=pages[1]["cells"][f"H{i}"]
             self.assertEqual(c["formula_info"]["anchor"],"H4")
             self.assertEqual(c["formula"].replace(" ",""),f"=FV(B{i},C{i},D{i},E{i},F{i})")
+        stats=pages[2]["cells"]
+        for i in range(2,11):
+            cell=stats[f"G{i}"]
+            self.assertEqual(cell["formula_info"]["anchor"],"G2")
+            self.assertIn(f"B{i}",cell["formula"])
+        expected={12:"AVEDEV",13:"STDEV",15:"LARGE",16:"SMALL",17:"MEDIAN",18:"MODE",19:"VAR"}
+        for row,func in expected.items():
+            for col in "BCDEFG":
+                cell=stats[f"{col}{row}"]
+                self.assertEqual(cell["formula_info"]["anchor"],f"B{row}")
+                self.assertIn(f"{func}({col}1:{col}10",cell["formula"].replace(" ",""))
+
+    @unittest.skipUnless(os.getenv("POI_DIR"), "ETT range cases")
+    def test_template_sources(self):
+        for name,idx,expected in [
+            ("case20.ett",1,[[f"{c}5:{c}27","A5:A27"] for c in "BHCI"]+[
+                ["B5:B27","A5:A27","H5:H27","A5:A27"],["C5:C27","A5:A27","I5:I27","A5:A27"]]),
+            ("case23.ett",0,[["E4:E15","D4:D15","F4:F15","D4:D15"]]),
+            ("case27.ett",0,[["B9","C9:K9","C7:K8","B16","C16:K16","C7:K8","B19","C19:K19","C7:K8"]])]:
+            book,=self.invoke(Path(os.environ["POI_DIR"])/name)
+            sheet=book["sheets"][idx]
+            actual=[]
+            for chart in sheet["charts"]:
+                row=[]
+                for series in chart["series_data"]:
+                    for key in ("label","values","categories","bubbles"):
+                        ref=series[key]
+                        if ref["source"]=="cells":
+                            self.assertEqual(ref["sheet"],sheet["name"])
+                            row.append(ref["range"])
+                actual.append(row)
+            self.assertEqual(actual,expected)
+
+    def test_xlsx_chart_sources(self):
+        from openpyxl import Workbook
+        from openpyxl.chart import BarChart, Reference
+        book=Workbook()
+        sheet=book.active
+        sheet.title="销售明细"
+        for row in [["月份","合计"],["一月",11],["二月",17]]:
+            sheet.append(row)
+        chart=BarChart()
+        chart.add_data(Reference(sheet,min_col=2,min_row=1,max_row=3),titles_from_data=True)
+        chart.set_categories(Reference(sheet,min_col=1,min_row=2,max_row=3))
+        sheet.add_chart(chart,"E1")
+        book.create_sheet("空白",0)
+        path=self.root/"chart.xlsx"
+        book.save(path)
+        data,=self.invoke(path)
+        self.assertEqual(data["sheets"][0]["charts"],[])
+        part=data["sheets"][1]["charts"][0]["part"]
+        group=data["chart_parts"][part]["groups"][0]
+        self.assertEqual(group["type"],"barChart")
+        series=group["series"][0]
+        self.assertEqual(series["values"]["formula"],"'销售明细'!$B$2:$B$3")
+        self.assertEqual(series["label"]["formula"],"'销售明细'!B1")
+
+    def test_pptx_chart_cache(self):
+        from pptx import Presentation
+        from pptx.chart.data import ChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+        from pptx.util import Inches
+        deck=Presentation()
+        page=deck.slides.add_slide(deck.slide_layouts[6])
+        data=ChartData()
+        data.categories=["一月","二月"]
+        data.add_series("合计",(11,17))
+        page.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,0,0,Inches(3),Inches(2),data)
+        path=self.root/"chart.pptx"
+        deck.save(path)
+        doc,=self.invoke(path)
+        part=doc["slides"][0]["shapes"][0]["chart_part"]
+        series=doc["chart_parts"][part]["groups"][0]["series"][0]
+        self.assertEqual([p["value"] for p in series["categories"]["points"]],["一月","二月"])
+        self.assertEqual([p["value"] for p in series["values"]["points"]],["11","17"])
+        self.assertEqual(series["label"]["points"][0]["value"],"合计")
