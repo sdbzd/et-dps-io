@@ -9,6 +9,7 @@ from openpyxl.utils import get_column_letter
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from .legacy import slides
+from .charts import read_sheets
 
 
 def binary_sheets(data):
@@ -104,7 +105,7 @@ def read(path):
         if sheet == deck:
             raise ValueError("ambiguous or unknown CFB streams")
         if sheet:
-            return dict(out, format="BIFF", sheets=binary_sheets(data),
+            return dict(out, format="BIFF", sheets=read_sheets(cfb, data, binary_sheets),
                         warning="formula results only")
         return dict(out, format="PPT", slides=slides(cfb))
     if data.startswith(b"PK"):

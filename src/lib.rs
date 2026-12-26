@@ -42,7 +42,7 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         for i in 0..zip.len() {
             let f = zip.by_index(i)?;
             total = total.checked_add(f.size()).context("size overflow")?;
-            ensure!(total <= 2 * LIMIT && names.insert(f.name().to_string()), "package size or duplicate part");
+            ensure!(total <= 2 * LIMIT && names.insert(f.name()?.into_owned()), "package size or duplicate part");
         }
         let book = names.contains("xl/workbook.xml");
         ensure!(names.contains("[Content_Types].xml") && book != names.contains("ppt/presentation.xml"), "unknown or ambiguous package");

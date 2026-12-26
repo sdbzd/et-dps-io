@@ -116,7 +116,7 @@ fn chart_map(data: &[u8]) -> Result<HashMap<usize,Charts>> {
 }
 
 fn workbook<'a, R, M>(mut book: R, format: &str, mut charts: HashMap<usize,Charts>, mut merges: M) -> Result<Value>
-where R: Reader<Cursor<&'a [u8]>>, R::Error: Send + Sync + 'static,
+where R: Reader<Cursor<&'a [u8]>>, R::Error: std::error::Error + Send + Sync + 'static,
       M: FnMut(&mut R,&str) -> Result<Vec<Dimensions>> {
     let mut sheets = vec![];
     for (id,meta) in book.sheets_metadata().to_vec().into_iter().enumerate() {
