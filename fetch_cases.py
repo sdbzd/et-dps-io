@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 import time
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 POI = "6776fd3a34045d7cb1b2f9539b34ef9dccddbc59"
 
@@ -26,13 +26,18 @@ def fetch(case):
     dest = Path("poi-cases") / name
     if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
         return
-    for attempt in range(3):
+    for attempt in range(5):
         try:
-            with urlopen("https://raw.githubusercontent.com/" + quote(source), timeout=30) as response:
-                content = response.read(4 * 1024**2)
+            url = "https://raw.githubusercontent.com/" + quote(source)
+            if attempt in (1,3):
+                owner, repo, rev, path = source.split("/",3)
+                url = f"https://api.github.com/repos/{owner}/{repo}/contents/{quote(path)}?ref={rev}"
+            with urlopen(Request(url, headers={"Accept":"application/vnd.github.raw+json"}), timeout=30) as response:
+                content = response.read(8 * 1024**2)
             break
-        except OSError:
-            if attempt == 2:
+        except OSError as exc:
+            print(name, exc, flush=True)
+            if attempt == 4:
                 raise
             time.sleep(2**attempt)
     if hashlib.sha256(content).hexdigest() != digest:
@@ -42,5 +47,5 @@ def fetch(case):
 
 if __name__ == "__main__":
     Path("poi-cases").mkdir(exist_ok=True)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         print(len(list(pool.map(fetch, sources()))), "verified fixtures")
