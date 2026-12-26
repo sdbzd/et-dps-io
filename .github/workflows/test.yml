@@ -7,29 +7,58 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            name: windows-x64
+            binary: et-dps-io.exe
+          - os: ubuntu-latest
+            name: linux-x64
+            binary: et-dps-io
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       POI_DIR: poi-cases
+      NATIVE_EXE: target/release/${{ matrix.binary }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - if: runner.os == 'Linux'
-        run: |
-          cargo fmt
-          python -c "import glob,zlib,base64; [print('FMT='+p+':'+base64.b64encode(zlib.compress(open(p,'rb').read())).decode()) for p in glob.glob('src/*.rs')]"
+      - run: cargo fmt --check
       - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-readers-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked
-      - run: cargo build --locked
+          key: ${{ runner.os }}-release-v1-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked --lib
+      - uses: actions/cache@v5
+        with:
+          path: poi-cases
+          key: ${{ runner.os }}-fixtures-${{ hashFiles('wps-cases.tsv','poi.sha256') }}
       - run: python fetch_cases.py
       - run: python -m unittest -v
-      - run: python compare.py target/debug/et-dps-io
+      - run: python compare.py "${{ env.NATIVE_EXE }}"
+      - name: Stage tested executable and SHA256
+        shell: python
+        run: |
+          from hashlib import sha256
+          from pathlib import Path
+          import os, shutil
+          exe = Path(os.environ['NATIVE_EXE'])
+          out = Path('dist')
+          out.mkdir()
+          shutil.copy2(exe, out)
+          shutil.copy2('README.md', out)
+          (out/'SHA256SUMS.txt').write_text(sha256(exe.read_bytes()).hexdigest()+'  '+exe.name+'\n')
+          print(exe.name, exe.stat().st_size, 'bytes')
+      - uses: actions/upload-artifact@v6
+        with:
+          name: et-dps-io-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error

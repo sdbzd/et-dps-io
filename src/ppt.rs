@@ -298,29 +298,47 @@ mod tests {
 
 // Report offsets within the Pictures stream. Type codes describe the wrapper,
 // which can disagree with the encoded image (notably GIF in a PNG record).
-pub fn pictures(data:&[u8])->Result<Value>{
-    let mut images=vec![];
-    let mut offset=0;
-    for entry in records(data){
-        let r=entry?;
-        let declared=match r.tag{
-            0xf01a=>"emf",0xf01b=>"wmf",0xf01c=>"pict",0xf01d|0xf02a=>"jpeg",0xf01e=>"png",0xf01f=>"dib",0xf029=>"tiff",_=>"unknown"
+pub fn pictures(data: &[u8]) -> Result<Value> {
+    let mut images = vec![];
+    let mut offset = 0;
+    for entry in records(data) {
+        let r = entry?;
+        let declared = match r.tag {
+            0xf01a => "emf",
+            0xf01b => "wmf",
+            0xf01c => "pict",
+            0xf01d | 0xf02a => "jpeg",
+            0xf01e => "png",
+            0xf01f => "dib",
+            0xf029 => "tiff",
+            _ => "unknown",
         };
-        let prefix=if matches!(r.tag,0xf01d|0xf01e|0xf01f|0xf029|0xf02a) {
-            if r.flags>>4 & 1 == 1 {33} else {17}
-        }else{0};
-        let raw=r.data.get(prefix..).context("short picture")?;
-        let encoding=if raw.starts_with(b"\x89PNG\r\n\x1a\n"){"png"}
-            else if raw.starts_with(&[0xff,0xd8,0xff]){"jpeg"}
-            else if raw.starts_with(b"GIF87a")||raw.starts_with(b"GIF89a"){"gif"}
-            else {declared};
-        let mut image=json!({"declared":declared,"encoding":encoding,"record_offset":offset,"record_size":r.data.len()+8});
-        if prefix>0{
-            image["payload_offset"]=json!(offset+8+prefix);
-            image["payload_size"]=json!(raw.len());
+        let prefix = if matches!(r.tag, 0xf01d | 0xf01e | 0xf01f | 0xf029 | 0xf02a) {
+            if r.flags >> 4 & 1 == 1 {
+                33
+            } else {
+                17
+            }
+        } else {
+            0
+        };
+        let raw = r.data.get(prefix..).context("short picture")?;
+        let encoding = if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if raw.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpeg"
+        } else if raw.starts_with(b"GIF87a") || raw.starts_with(b"GIF89a") {
+            "gif"
+        } else {
+            declared
+        };
+        let mut image = json!({"declared":declared,"encoding":encoding,"record_offset":offset,"record_size":r.data.len()+8});
+        if prefix > 0 {
+            image["payload_offset"] = json!(offset + 8 + prefix);
+            image["payload_size"] = json!(raw.len());
         }
         images.push(image);
-        offset+=8+r.data.len();
+        offset += 8 + r.data.len();
     }
     Ok(Value::Array(images))
 }

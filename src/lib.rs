@@ -38,13 +38,15 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         if let Some(name) = book {
             sheet::xls(data, &stream(&mut c, name)?)?
         } else {
-            let mut deck=ppt::read(
+            let mut deck = ppt::read(
                 &stream(&mut c, "/PowerPoint Document")?,
                 &stream(&mut c, "/Current User")?,
             )?;
-            deck["pictures"]=if c.is_stream("/Pictures"){
-                ppt::pictures(&stream(&mut c,"/Pictures")?)?
-            }else{json!([])};
+            deck["pictures"] = if c.is_stream("/Pictures") {
+                ppt::pictures(&stream(&mut c, "/Pictures")?)?
+            } else {
+                json!([])
+            };
             deck
         }
     } else if data.starts_with(b"PK") {

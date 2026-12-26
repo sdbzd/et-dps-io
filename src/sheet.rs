@@ -57,11 +57,11 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
-    styles:BTreeMap<String,u16>,
-    rows:Vec<Value>,
-    columns:Vec<Value>,
-    frozen:bool,
-    split:Option<[u16;4]>,
+    styles: BTreeMap<String, u16>,
+    rows: Vec<Value>,
+    columns: Vec<Value>,
+    frozen: bool,
+    split: Option<[u16; 4]>,
     standalone: bool,
     items: Vec<Value>,
 }
@@ -71,79 +71,106 @@ struct Tab {
 
 #[derive(Default)]
 struct Biff {
-    tabs: HashMap<usize,Tab>,
+    tabs: HashMap<usize, Tab>,
     fonts: Vec<Value>,
     styles: Vec<Value>,
-    formats: BTreeMap<u16,String>,
+    formats: BTreeMap<u16, String>,
 }
 
-fn string8(b:&[u8],n:usize)->Result<String>{
-    let (&flags,data)=b.split_first().context("string flags")?;
-    if flags&1==0 {
-        Ok(data.get(..n).context("compressed string")?.iter().map(|&v|char::from(v)).collect())
+fn string8(b: &[u8], n: usize) -> Result<String> {
+    let (&flags, data) = b.split_first().context("string flags")?;
+    if flags & 1 == 0 {
+        Ok(data
+            .get(..n)
+            .context("compressed string")?
+            .iter()
+            .map(|&v| char::from(v))
+            .collect())
     } else {
-        let utf16: Vec<_> = data.get(..2*n).context("unicode string")?.chunks_exact(2)
-            .map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
+        let utf16: Vec<_> = data
+            .get(..2 * n)
+            .context("unicode string")?
+            .chunks_exact(2)
+            .map(|x| u16::from_le_bytes([x[0], x[1]]))
+            .collect();
         Ok(String::from_utf16(&utf16)?)
     }
 }
 
-fn u16at(b:&[u8])->u16{u16::from_le_bytes([b[0],b[1]])}
+fn u16at(b: &[u8]) -> u16 {
+    u16::from_le_bytes([b[0], b[1]])
+}
 
 impl Biff {
-    fn global(&mut self,tag:u16,b:&[u8])->Result<()> {
+    fn global(&mut self, tag: u16, b: &[u8]) -> Result<()> {
         match tag {
-            0x31 if b.len()>=16 => {
+            0x31 if b.len() >= 16 => {
                 // BIFF8 reserves font index 4.
-                if self.fonts.len()==4 {self.fonts.push(Value::Null);}
-                let flags=u16at(&b[2..]);
-                self.fonts.push(json!({"name":string8(&b[15..],b[14] as usize)?,
+                if self.fonts.len() == 4 {
+                    self.fonts.push(Value::Null);
+                }
+                let flags = u16at(&b[2..]);
+                self.fonts
+                    .push(json!({"name":string8(&b[15..],b[14] as usize)?,
                     "height_twips":u16at(b),"weight":u16at(&b[6..]),"italic":flags&2!=0,
                     "strike":flags&8!=0,"color_index":u16at(&b[4..]),"underline":b[10]}));
             }
-            0x41e if b.len()>=5 => {
-                self.formats.insert(u16at(b),string8(&b[4..],u16at(&b[2..]) as usize)?);
+            0x41e if b.len() >= 5 => {
+                self.formats
+                    .insert(u16at(b), string8(&b[4..], u16at(&b[2..]) as usize)?);
             }
-            0xe0 if b.len()>=20 => {
-                let border=u16at(&b[10..]);
-                let fill=u16at(&b[18..]);
-                self.styles.push(json!({"font":u16at(b),"number_format":u16at(&b[2..]),
+            0xe0 if b.len() >= 20 => {
+                let border = u16at(&b[10..]);
+                let fill = u16at(&b[18..]);
+                self.styles
+                    .push(json!({"font":u16at(b),"number_format":u16at(&b[2..]),
                     "parent":u16at(&b[4..])>>4,"horizontal":b[6]&7,"vertical":(b[6]>>4)&7,
                     "wrap":b[6]&8!=0,"rotation":b[7],"indent":b[8]&15,
                     "borders":[border&15,(border>>4)&15,(border>>8)&15,border>>12],
                     "pattern":b[17]>>2,"foreground":fill&127,"background":(fill>>7)&127}));
             }
-            _=>()
+            _ => (),
         }
         Ok(())
     }
 }
 
 impl Tab {
-    fn layout(&mut self,tag:u16,b:&[u8])->Result<()> {
+    fn layout(&mut self, tag: u16, b: &[u8]) -> Result<()> {
         match tag {
-            0x208 if b.len()>=16=>{
+            0x208 if b.len() >= 16 => {
                 self.rows.push(json!({"row":u16at(b),"height_twips":u16at(&b[6..])&0x7fff,"hidden":b[12]&32!=0}));
             }
-            0x7d if b.len()>=10=>{
-                self.columns.push(json!({"first":u16at(b),"last":u16at(&b[2..]),"width_256":u16at(&b[4..]),
-                    "style":u16at(&b[6..]),"hidden":b[8]&1!=0}));
+            0x7d if b.len() >= 10 => {
+                self.columns.push(
+                    json!({"first":u16at(b),"last":u16at(&b[2..]),"width_256":u16at(&b[4..]),
+                    "style":u16at(&b[6..]),"hidden":b[8]&1!=0}),
+                );
             }
-            0x23e if b.len()>=2=>self.frozen=b[0]&8!=0,
-            0x41 if b.len()>=8=>self.split=Some([u16at(b),u16at(&b[2..]),u16at(&b[4..]),u16at(&b[6..])]),
-            6|0x201|0x203|0x204|0x205|0x27e|0xfd|0xd6 if b.len()>=6=>{
-                self.styles.insert(addr((u16at(b) as u32,u16at(&b[2..]) as u32)),u16at(&b[4..]));
+            0x23e if b.len() >= 2 => self.frozen = b[0] & 8 != 0,
+            0x41 if b.len() >= 8 => {
+                self.split = Some([u16at(b), u16at(&b[2..]), u16at(&b[4..]), u16at(&b[6..])])
             }
-            0xbd|0xbe if b.len()>=8 => {
-                let stride=if tag==0xbd{6}else{2};
-                let first=u16at(&b[2..]) as usize;
-                let last=u16at(&b[b.len()-2..]) as usize;
-                ensure!(first<=last && last<256 && (last-first+1)*stride==b.len()-6,"bad packed cell run");
-                for (k,cell) in b[4..b.len()-2].chunks_exact(stride).enumerate(){
-                    self.styles.insert(addr((u16at(b) as u32,(first+k) as u32)),u16at(cell));
+            6 | 0x201 | 0x203 | 0x204 | 0x205 | 0x27e | 0xfd | 0xd6 if b.len() >= 6 => {
+                self.styles.insert(
+                    addr((u16at(b) as u32, u16at(&b[2..]) as u32)),
+                    u16at(&b[4..]),
+                );
+            }
+            0xbd | 0xbe if b.len() >= 8 => {
+                let stride = if tag == 0xbd { 6 } else { 2 };
+                let first = u16at(&b[2..]) as usize;
+                let last = u16at(&b[b.len() - 2..]) as usize;
+                ensure!(
+                    first <= last && last < 256 && (last - first + 1) * stride == b.len() - 6,
+                    "bad packed cell run"
+                );
+                for (k, cell) in b[4..b.len() - 2].chunks_exact(stride).enumerate() {
+                    self.styles
+                        .insert(addr((u16at(b) as u32, (first + k) as u32)), u16at(cell));
                 }
             }
-            _=>()
+            _ => (),
         }
         Ok(())
     }
@@ -152,7 +179,7 @@ impl Tab {
 fn biff(data: &[u8]) -> Result<Biff> {
     let mut offsets = HashMap::new();
     let mut result = Biff::default();
-    let biff8=data.get(4..6)==Some(&[0,6]);
+    let biff8 = data.get(4..6) == Some(&[0, 6]);
     let mut pos = 0;
     let mut depth = 0usize;
     let mut sheet = None;
@@ -167,9 +194,12 @@ fn biff(data: &[u8]) -> Result<Biff> {
         let b = data
             .get(pos + 4..pos + 4 + size)
             .context("truncated BIFF record")?;
-        if biff8 && depth==1 && active.is_none() {
-            if let Some(id)=sheet {result.tabs.entry(id).or_default().layout(tag,b)?;}
-            else {result.global(tag,b)?;}
+        if biff8 && depth == 1 && active.is_none() {
+            if let Some(id) = sheet {
+                result.tabs.entry(id).or_default().layout(tag, b)?;
+            } else {
+                result.global(tag, b)?;
+            }
         }
         match tag {
             0x85 if depth == 1 && sheet.is_none() && b.len() >= 6 => {
@@ -239,12 +269,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
     Ok(result)
 }
 
-fn workbook<'a, R, M>(
-    mut book: R,
-    format: &str,
-    mut info:Biff,
-    mut merges: M,
-) -> Result<Value>
+fn workbook<'a, R, M>(mut book: R, format: &str, mut info: Biff, mut merges: M) -> Result<Value>
 where
     R: Reader<Cursor<&'a [u8]>>,
     R::Error: std::error::Error + Send + Sync + 'static,
@@ -264,22 +289,26 @@ where
         if chart.standalone {
             page["kind"] = json!("ChartSheet");
         } else {
-            let (mut map, errors) = cells(book.worksheet_range(&name)?, book.worksheet_formula(&name)?);
+            let (mut map, errors) =
+                cells(book.worksheet_range(&name)?, book.worksheet_formula(&name)?);
             let ranges: Vec<_> = merges(&mut book, &name)?
                 .iter()
                 .map(|d| format!("{}:{}", addr(d.start), addr(d.end)))
                 .collect();
-            if format=="BIFF" {
-                let mut blanks=BTreeMap::new();
-                for (key,xf) in chart.styles {
-                    if let Some(cell)=map.get_mut(&key){cell["style"]=json!(xf);}
-                    else {blanks.insert(key,xf);}
+            if format == "BIFF" {
+                let mut blanks = BTreeMap::new();
+                for (key, xf) in chart.styles {
+                    if let Some(cell) = map.get_mut(&key) {
+                        cell["style"] = json!(xf);
+                    } else {
+                        blanks.insert(key, xf);
+                    }
                 }
-                page["blank_styles"]=json!(blanks);
-                page["rows"]=json!(chart.rows);
-                page["columns"]=json!(chart.columns);
-                page["frozen"]=json!(chart.frozen);
-                page["pane"]=json!(chart.split);
+                page["blank_styles"] = json!(blanks);
+                page["rows"] = json!(chart.rows);
+                page["columns"] = json!(chart.columns);
+                page["frozen"] = json!(chart.frozen);
+                page["pane"] = json!(chart.split);
             }
             page["cells"] = json!(map);
             page["merges"] = json!(ranges);
@@ -288,11 +317,11 @@ where
         sheets.push(page);
     }
     ensure!(info.tabs.is_empty(), "unmapped chart sheets");
-    let mut result=json!({"format":format,"sheets":sheets,"defined_names":book.defined_names()});
-    if format=="BIFF" {
-        result["styles"]=json!(info.styles);
-        result["fonts"]=json!(info.fonts);
-        result["custom_formats"]=json!(info.formats);
+    let mut result = json!({"format":format,"sheets":sheets,"defined_names":book.defined_names()});
+    if format == "BIFF" {
+        result["styles"] = json!(info.styles);
+        result["fonts"] = json!(info.fonts);
+        result["custom_formats"] = json!(info.formats);
     }
     Ok(result)
 }
