@@ -44,6 +44,7 @@ jobs:
           key: ${{ runner.os }}-fixtures-${{ hashFiles('wps-cases.tsv','poi.sha256','lo.sha256') }}
       - run: python fetch_cases.py
       - run: python -m unittest -v
+      - run: python sample_probe.py
       - run: python compare.py "${{ env.NATIVE_EXE }}"
       - name: Stage tested executable and SHA256
         shell: python
