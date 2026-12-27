@@ -38,7 +38,9 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
         let deck = c.is_stream("/PowerPoint Document");
         ensure!(book.is_some() != deck, "unknown or ambiguous CFB");
         if let Some(name) = book {
-            sheet::xls(data, &stream(&mut c, name)?)?
+            let mut book = sheet::xls(data, &stream(&mut c, name)?)?;
+            sheet::pivot::attach(&mut c, &mut book)?;
+            book
         } else {
             let pictures = if c.is_stream("/Pictures") {
                 stream(&mut c, "/Pictures")?

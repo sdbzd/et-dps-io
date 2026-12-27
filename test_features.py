@@ -172,3 +172,163 @@ class Features(unittest.TestCase):
             self.assertEqual(child["duration"],"500")
             self.assertEqual(child["conditions"][0]["delay"],"300")
             self.assertEqual(child["filter"],"fade")
+
+    def test_group_coordinates(self):
+        pages=self.read("case30.dps")["slides"]
+        children=[s for p in pages for s in p["shapes"] if "child_anchor" in s]
+        self.assertEqual(len(children),64)
+        for s in children:
+            self.assertIn("group_id",s)
+            self.assertEqual(len(s["page_corners"]),4)
+        shapes={s["id"]:s for p in pages for s in p["shapes"]}
+        self.assertEqual(shapes[5126]["group_id"],5125)
+        for actual,expected in zip(shapes[5126]["page_box"],[731,2814,303,302]):
+            self.assertAlmostEqual(actual,expected,places=5)
+        self.assertEqual(shapes[23556]["group_id"],23553)
+        # 23556 is an empty nested group. The next sibling stays with 23553.
+        self.assertFalse(any(s["group_id"]==23556 for s in children))
+        self.assertEqual(shapes[23557]["group_id"],23553)
+        self.assertAlmostEqual(shapes[23556]["page_box"][0],1014+(1777688-1609518)*5652/8972963)
+
+    def test_table_coordinates(self):
+        shapes=self.read("table_test.ppt")["slides"][0]["shapes"]
+        index={s["id"]:s for s in shapes}
+        self.assertEqual(index[2050]["group_bounds"],[1148,764,6268,2593])
+        self.assertEqual(index[2051]["page_box"],[1148,764,1000,234])
+        self.assertEqual(index[2052]["page_box"],[2148,764,2413,234])
+        self.assertEqual(sum(s.get("group_id")==2050 for s in shapes),29)
+
+    def binary_pivot(self,name):
+        doc=self.read(name)
+        view,=[t for s in doc["sheets"] for t in s["pivot_tables"]]
+        cache,=doc["pivot_caches"].values()
+        self.assertNotIn("partial",cache,cache.get("reason"))
+        self.assertEqual(view["field_count"],len(view["fields"]))
+        self.assertEqual(cache["record_count"],len(cache["records"]))
+        return view,cache
+
+    def test_binary_axes(self):
+        v,c=self.binary_pivot("pivottable_rowcolpage_field_filter.xls")
+        self.assertEqual(v["name"],"PivotTable1")
+        self.assertEqual(v["range"],"A4:B6")
+        self.assertEqual(v["source"]["sheet"],"Sheet1")
+        self.assertEqual(v["source"]["range"],"C1:I4")
+        self.assertEqual([v[axis][0]["field"] for axis in ("rows","columns","filters","values")],[0,4,5,1])
+        self.assertEqual(v["values"][0]["aggregate"],"sum")
+        self.assertEqual(v["fields"][4]["hidden_items"],[2])
+        self.assertEqual(v["fields"][5]["hidden_items"],[1])
+        self.assertEqual(c["fields"][1]["name"],"Amount")
+        self.assertEqual(c["records"][0][2]["value"],"United States")
+        self.assertEqual(c["records"][1][3]["value"],"2016-01-07T00:00:00")
+        self.assertEqual(c["records"][2][0]["shared_index"],2)
+
+    def test_only_referenced_binary_cache(self):
+        v,c=self.binary_pivot("pivottable_bool_field_filter.xls")
+        self.assertEqual(v["cache_id"],0)
+        self.assertEqual(v["cache_part"],"/_SX_DB_CUR/0003")
+        self.assertEqual([x["value"] for x in c["fields"][3]["items"]],[True,False])
+        self.assertEqual([r[3]["shared_index"] for r in c["records"]],[0,1,0])
+
+    def test_binary_cache_selection(self):
+        doc=self.read("pivot_row_header.xls")
+        self.assertEqual(sorted(doc["pivot_caches"]),["/_SX_DB_CUR/0001","/_SX_DB_CUR/0003"])
+        tables=[v for s in doc["sheets"] for v in s["pivot_tables"]]
+        self.assertEqual(len(tables),2)
+        for view in tables:
+            cache=doc["pivot_caches"][view["cache_part"]]
+            self.assertNotIn("partial",cache,cache.get("reason"))
+            self.assertEqual(cache["fields"][view["values"][0]["field"]]["name"],"Amount")
+
+    def test_grouped_cache(self):
+        v,c=self.binary_pivot("pivottable_number_grouping.xls")
+        self.assertEqual(v["rows"][0]["field"],2)
+        self.assertEqual(c["fields"][2]["group_map"],[2,0,1,2])
+        self.assertEqual(len(c["records"]),14)
+        self.assertEqual(len(c["records"][0]),2)
+
+    def test_binary_missing_and_date_items(self):
+        _,c=self.binary_pivot("pivottable_empty_item.xls")
+        self.assertIn({"type":"m"},c["fields"][0]["items"])
+        _,c=self.binary_pivot("pivottable_date_field_filter.xls")
+        self.assertTrue(any(i["type"]=="d" for f in c["fields"] for i in f["items"]))
+        v,c=self.binary_pivot("pivot-getpivotdata.xls")
+        self.assertEqual(v["source"]["sheet"],"Data")
+        self.assertEqual(len(c["records"]),4)
+
+    def test_array_formula_expression(self):
+        tab=self.read("inline-array.xls")["sheets"][0]
+        groups=tab["formula_groups"]
+        self.assertEqual([g["formula"] for g in groups],[
+            "={1,2;3,4}","={1,2,3;4,5,6}","={1,2;3,4;5,6}"])
+        self.assertEqual(tab["cells"]["B2"]["formula"],groups[0]["formula"])
+        self.assertEqual(tab["cells"]["C3"]["formula_anchor"],"B2")
+        self.assertEqual(tab["cells"]["C3"]["value"],4)
+        self.assertEqual(tab["cells"]["C10"]["formula_anchor"],"B8")
+
+    def test_xml_shared_overlap(self):
+        s=self.read("testSharedFormulasSetBlank.xlsx")["sheets"][0]
+        self.assertEqual([g["range"] for g in s["formula_groups"]],["A1:A10","A6:A8"])
+        cells=s["cells"]
+        self.assertEqual(cells["A2"]["formula_info"]["anchor"],"A1")
+        self.assertEqual(cells["A3"]["formula_info"]["kind"],"normal")
+        self.assertEqual(cells["A7"]["formula_info"]["anchor"],"A6")
+        self.assertEqual(cells["A9"]["formula_info"]["anchor"],"A1")
+        shifted=self.read("TestShiftRowSharedFormula.xlsx")["sheets"][0]["cells"]
+        self.assertEqual(shifted["E5"]["formula_info"]["anchor"],"D5")
+        self.assertEqual(shifted["E5"]["formula"],"=SUM(E2:E4)")
+        self.assertEqual(shifted["E6"]["formula_info"]["anchor"],"E6")
+
+    def test_custom_sheet_styles(self):
+        from tempfile import TemporaryDirectory
+        from openpyxl import Workbook
+        from openpyxl.styles import Font,PatternFill,Alignment,Border,Side
+        with TemporaryDirectory() as tmp:
+            book=Workbook()
+            tab=book.active
+            tab["A1"]=10
+            tab["A1"].font=Font(name="等线",bold=True,color="FF112233")
+            tab["A1"].fill=PatternFill("solid",fgColor="FF00CCAA")
+            tab["A1"].number_format='0.000"元"'
+            tab["A1"].alignment=Alignment(horizontal="right")
+            tab["B2"].border=Border(left=Side(style="thin",color="FFFF0000"))
+            tab.freeze_panes="B2"
+            tab.row_dimensions[3].hidden=True
+            tab.column_dimensions["C"].width=27
+            path=Path(tmp)/"custom.et"
+            book.save(path)
+            result=self.read(path)
+            sheet=result["sheets"][0]
+            style=result["styles"][sheet["cells"]["A1"]["style"]]
+            font=result["fonts"][int(style["fontId"])]
+            self.assertEqual(font["name"]["val"],"等线")
+            self.assertEqual(font["color"]["rgb"],"FF112233")
+            self.assertIn("b",font)
+            self.assertEqual(result["fills"][int(style["fillId"])]["patternFill"]["fgColor"]["rgb"],"FF00CCAA")
+            self.assertEqual(result["custom_formats"][style["numFmtId"]],'0.000"元"')
+            self.assertEqual(style["alignment"]["horizontal"],"right")
+            border=result["styles"][sheet["blank_styles"]["B2"]]["borderId"]
+            self.assertEqual(result["borders"][int(border)]["left"]["style"],"thin")
+            self.assertTrue(sheet["frozen"])
+            self.assertEqual(sheet["pane"]["topLeftCell"],"B2")
+            self.assertEqual(sheet["rows"][0]["hidden"],"1")
+            self.assertEqual(float(sheet["columns"][0]["width"]),27.0)
+
+    def test_presentation_group_transform(self):
+        from tempfile import TemporaryDirectory
+        from pptx import Presentation
+        with TemporaryDirectory() as tmp:
+            deck=Presentation()
+            slide=deck.slides.add_slide(deck.slide_layouts[6])
+            group=slide.shapes.add_group_shape()
+            group.shapes.add_textbox(10,20,100,100).text="左"
+            group.shapes.add_textbox(110,120,100,100).text="右"
+            group.left,group.top,group.width,group.height=1000,2000,600,400
+            group._element.grpSpPr.xfrm.set("flipH","1")
+            path=Path(tmp)/"group.pptx"
+            deck.save(path)
+            shape,=self.read(path)["slides"][0]["shapes"]
+            first,second=shape["children"]
+            self.assertEqual(first["group_id"],shape["id"])
+            self.assertEqual(first["box"],[10,20,100,100])
+            self.assertEqual(first["page_box"],[1300,2000,300,200])
+            self.assertEqual(second["page_box"],[1000,2200,300,200])

@@ -83,6 +83,7 @@ pub(super) fn links(
                 | "chart"
                 | "drawing"
                 | "worksheet"
+                | "styles"
                 | "chartsheet"
                 | "pivotTable"
                 | "pivotCacheDefinition"
@@ -167,6 +168,28 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
                 );
             }
             s["box"] = json!(coords);
+            for (attr, field) in [("flipH", "flip_h"), ("flipV", "flip_v")] {
+                if let Some(x) = x.attribute(attr) {
+                    s[field] = json!(matches!(x, "true" | "1"));
+                }
+            }
+            if kind == "grpSp" {
+                let mut local = vec![];
+                for (tag, key) in [
+                    ("chOff", "x"),
+                    ("chOff", "y"),
+                    ("chExt", "cx"),
+                    ("chExt", "cy"),
+                ] {
+                    local.push(
+                        child(x, tag)
+                            .and_then(|n| n.attribute(key))
+                            .map(str::parse::<i64>)
+                            .transpose()?,
+                    );
+                }
+                s["child_box"] = json!(local);
+            }
             if let Some(a) = x.attribute("rot") {
                 s["rotation"] = json!(a.parse::<i64>()? as f64 / 60000.0);
             }
@@ -268,6 +291,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
             let mut page_shapes = shapes(tree, 0)?;
             super::charts::slide(zip, &mut budget, &refs, &mut page_shapes, &mut parts)?;
             let layout = layers.resolve(zip, &refs, &mut page_shapes, &mut budget)?;
+            super::ppt::geometry::xml_shapes(&mut page_shapes);
             pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
                 "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
         }

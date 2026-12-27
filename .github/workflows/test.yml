@@ -1,24 +1,25 @@
 name: reader-tests
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform
+        type: choice
+        default: windows-latest
+        options:
+          - windows-latest
+          - ubuntu-latest
 permissions:
   contents: read
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows-x64
-            binary: et-dps-io.exe
-          - os: ubuntu-latest
-            name: linux-x64
-            binary: et-dps-io
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.platform || 'windows-latest' }}
     timeout-minutes: 20
     env:
       POI_DIR: poi-cases
-      NATIVE_EXE: target/release/${{ matrix.binary }}
+      NATIVE_EXE: target/release/${{ inputs.platform == 'ubuntu-latest' && 'et-dps-io' || 'et-dps-io.exe' }}
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v6
@@ -40,7 +41,7 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: poi-cases
-          key: ${{ runner.os }}-fixtures-${{ hashFiles('wps-cases.tsv','poi.sha256') }}
+          key: ${{ runner.os }}-fixtures-${{ hashFiles('wps-cases.tsv','poi.sha256','lo.sha256') }}
       - run: python fetch_cases.py
       - run: python -m unittest -v
       - run: python compare.py "${{ env.NATIVE_EXE }}"
@@ -59,6 +60,6 @@ jobs:
           print(exe.name, exe.stat().st_size, 'bytes')
       - uses: actions/upload-artifact@v6
         with:
-          name: et-dps-io-${{ matrix.name }}
+          name: et-dps-io-${{ inputs.platform == 'ubuntu-latest' && 'linux-x64' || 'windows-x64' }}
           path: dist/
           if-no-files-found: error

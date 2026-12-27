@@ -1,3 +1,7 @@
+#[path = "arrays.rs"]
+mod arrays;
+#[path = "pivot.rs"]
+pub(crate) mod pivot;
 #[path = "rules.rs"]
 mod rules;
 use anyhow::{ensure, Context, Result};
@@ -59,6 +63,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
+    pivots: pivot::Views,
     rules: rules::Rules,
     formulas: FormulaInfo,
     styles: BTreeMap<String, u16>,
@@ -75,11 +80,13 @@ struct Tab {
 
 #[derive(Default)]
 struct Biff {
+    pivots: pivot::Sources,
     sources: Sources,
     tabs: HashMap<usize, Tab>,
     fonts: Vec<Value>,
     styles: Vec<Value>,
     formats: BTreeMap<u16, String>,
+    palette: BTreeMap<u16, String>,
 }
 
 fn string8(b: &[u8], n: usize) -> Result<String> {
@@ -124,12 +131,30 @@ impl Biff {
                 self.formats
                     .insert(u16at(b), string8(&b[4..], u16at(&b[2..]) as usize)?);
             }
+            0x92 if b.len() >= 2 => {
+                let n = u16at(b) as usize;
+                ensure!(n <= 56 && b.len() >= 2 + n * 4, "invalid palette");
+                for (k, c) in b[2..2 + 4 * n].chunks_exact(4).enumerate() {
+                    self.palette.insert(
+                        k as u16 + 8,
+                        format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]),
+                    );
+                }
+            }
             0xe0 if b.len() >= 20 => {
+                let kind = u16at(&b[4..]);
+                let lr = u16at(&b[12..]);
+                let tb = u32::from_le_bytes(b[14..18].try_into()?);
+                let flags = b[9] >> 2;
                 let border = u16at(&b[10..]);
                 let fill = u16at(&b[18..]);
                 self.styles
                     .push(json!({"font":u16at(b),"number_format":u16at(&b[2..]),
-                    "parent":u16at(&b[4..])>>4,"horizontal":b[6]&7,"vertical":(b[6]>>4)&7,
+                    "parent":kind>>4,"is_style":kind&4!=0,"locked":kind&1!=0,"hide_formula":kind&2!=0,
+                    "attribute_mask":flags,"shrink_to_fit":b[8]&16!=0,"reading_order":b[8]>>6,
+                    "border_colors":[lr&127,(lr>>7)&127,tb&127,(tb>>7)&127],
+                    "diagonal":{"up":lr&0x8000!=0,"down":lr&0x4000!=0,"color":(tb>>14)&127,"style":(tb>>21)&15},
+                    "horizontal":b[6]&7,"vertical":(b[6]>>4)&7,
                     "wrap":b[6]&8!=0,"rotation":b[7],"indent":b[8]&15,
                     "borders":[border&15,(border>>4)&15,(border>>8)&15,border>>12],
                     "pattern":b[17]>>2,"foreground":fill&127,"background":(fill>>7)&127}));
@@ -206,9 +231,11 @@ fn biff(data: &[u8]) -> Result<Biff> {
                 tab.layout(tag, b)?;
                 tab.formulas.parse(tag, b)?;
                 tab.rules.read(tag, b)?;
+                tab.pivots.read(tag, b, &result.pivots)?;
             } else {
                 result.sources.global(tag, b)?;
                 result.global(tag, b)?;
+                result.pivots.read(tag, b)?;
             }
         }
         match tag {
@@ -311,11 +338,33 @@ where
                 .collect();
             if format == "BIFF" {
                 chart.rules.write(&mut page);
+                chart.pivots.write(&mut page);
                 page["formula_groups"] = json!(chart.formulas.groups);
                 for (key, meta) in chart.formulas.records {
-                    let cell = map.entry(key).or_insert_with(|| json!({}));
+                    let cell = map.entry(key.clone()).or_insert_with(|| json!({}));
+                    if let Some(anchor) = meta["anchor"].as_str() {
+                        if let Some(idx) = chart.formulas.arrays.get(anchor) {
+                            cell["array_group"] = json!(idx);
+                            let literal = &page["formula_groups"][*idx]["formula"];
+                            if !literal.is_null() {
+                                if !cell["formula_error"].is_null() {
+                                    errors = errors.saturating_sub(1);
+                                    cell.as_object_mut().unwrap().remove("formula_error");
+                                }
+                                if anchor == key {
+                                    cell["formula"] = literal.clone();
+                                } else {
+                                    cell.as_object_mut().unwrap().remove("formula");
+                                    cell["formula_anchor"] = json!(anchor);
+                                }
+                            }
+                        }
+                    }
                     cell["formula_info"] = meta;
-                    if cell["formula"].is_null() && cell["formula_error"].is_null() {
+                    if cell["formula"].is_null()
+                        && cell["formula_error"].is_null()
+                        && cell["formula_anchor"].is_null()
+                    {
                         cell["formula_error"] = json!("missing expression");
                         errors += 1;
                     }
@@ -343,6 +392,43 @@ where
     ensure!(info.tabs.is_empty(), "unmapped chart sheets");
     let mut result = json!({"format":format,"sheets":sheets,"defined_names":book.defined_names()});
     if format == "BIFF" {
+        // A cell XF already stores its formatting. Report linkage to the
+        // parent separately to avoid replacing explicit saved values.
+        let masks: Vec<_> = info
+            .styles
+            .iter()
+            .map(|x| {
+                if x["is_style"] == true {
+                    x["attribute_mask"].as_u64()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for xf in &mut info.styles {
+            if xf["is_style"] == false {
+                let idx = xf["parent"].as_u64().unwrap_or_default() as usize;
+                if let Some(Some(parent)) = masks.get(idx) {
+                    let local = xf["attribute_mask"].as_u64().unwrap_or_default();
+                    let linked: Vec<_> = [
+                        "number_format",
+                        "font",
+                        "alignment",
+                        "border",
+                        "fill",
+                        "protection",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| ((local | *parent) & (1 << i) == 0).then_some(name))
+                    .collect();
+                    xf["linked_attributes"] = json!(linked);
+                } else {
+                    xf["unresolved_parent"] = json!(true);
+                }
+            }
+        }
+        result["palette"] = json!(info.palette);
         result["styles"] = json!(info.styles);
         result["fonts"] = json!(info.fonts);
         result["custom_formats"] = json!(info.formats);
@@ -505,6 +591,7 @@ impl ChartState {
 
 #[derive(Default)]
 struct FormulaInfo {
+    arrays: HashMap<String, usize>,
     records: BTreeMap<String, Value>,
     groups: Vec<Value>,
 }
@@ -533,6 +620,15 @@ impl FormulaInfo {
             let mut g = json!({"kind":if tag==0x4bc{"shared"}else{"array"},"range":format!("{first}:{last}")});
             if tag == 0x4bc {
                 g["uses"] = json!(b[7]);
+            } else {
+                self.arrays.insert(first.clone(), self.groups.len());
+                g["anchor"] = json!(first);
+                if b.len() >= 22 && u16at(&b[12..]) == 8 && matches!(b[14], 0x20 | 0x40 | 0x60) {
+                    match arrays::constant(&b[22..]) {
+                        Ok(expr) => g["formula"] = json!(expr),
+                        Err(_) => g["details_partial"] = json!(true),
+                    }
+                }
             }
             self.groups.push(g);
         }
