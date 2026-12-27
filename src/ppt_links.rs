@@ -147,7 +147,8 @@ impl Catalog {
         let trigger = if instance == 0 { "click" } else { "hover" };
         let mut link = json!({"trigger":trigger,"action":action,"link_type":b[12]});
         let id = word(b, 4)?;
-        if id != 0 {
+        // A relative jump can retain a stale ID after editing its action.
+        if b[8] == 4 && id != 0 {
             link["id"] = json!(id);
             if self
                 .targets
@@ -156,7 +157,7 @@ impl Catalog {
             {
                 self.warnings += 1;
                 link["unresolved"] = json!(true);
-            } else if b[8] == 4 && b[12] == 7 {
+            } else if b[12] == 7 {
                 if let Some((slide_id, number)) = self.slide(id) {
                     link["slide_id"] = json!(slide_id);
                     link["slide_number"] = json!(number);
@@ -336,10 +337,11 @@ mod tests {
             pages(1, &[257]),
             pages(0, &[257, 256]),
             pages(2, &[257]),
-        ].concat();
+        ]
+        .concat();
         let mut table = Catalog::read(&doc).unwrap();
         let client = [
-            info(false, 3, 2, 0),
+            info(false, 3, 2, 21),
             info(true, 4, 0, 21),
             info(false, 1, 0, 21),
             info(true, 2, 0, 21),
@@ -355,6 +357,7 @@ mod tests {
         let actions = drawing.shapes[0]["hyperlinks"].as_array().unwrap();
         assert_eq!(actions.len(), 2);
         assert_eq!(actions[0]["jump"], "previous");
+        assert!(actions[0].get("id").is_none());
         assert_eq!(actions[1]["trigger"], "hover");
         assert_eq!(actions[1]["id"], 21);
         assert_eq!(actions[1]["slide_id"], 257);
@@ -366,10 +369,14 @@ mod tests {
     #[test]
     fn internal_slide_tuples_and_stale_destinations() {
         let mut table = Catalog::read(&pages(0, &[315, 256])).unwrap();
-        table.targets.insert(1, json!({"target":"315,2,Title,with,commas"}));
+        table
+            .targets
+            .insert(1, json!({"target":"315,2,Title,with,commas"}));
         table.targets.insert(2, json!({"location":",2,"}));
         table.targets.insert(3, json!({"location":"999,1,deleted"}));
-        table.targets.insert(4, json!({"target":"other.ppt","location":"315,1,title"}));
+        table
+            .targets
+            .insert(4, json!({"target":"other.ppt","location":"315,1,title"}));
         table.targets.insert(5, json!({"location":",0,"}));
         let mut shape = json!({});
         for id in 1..=5 {

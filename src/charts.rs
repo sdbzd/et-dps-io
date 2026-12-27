@@ -154,7 +154,10 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
             let refs = links(zip, target, &mut budget)?;
             // A picture or a button can own a hyperlink independently of
             // any chart. Skip unrelated parts as in previous versions.
-            if !refs.values().any(|(k, _)| matches!(k.as_str(), "chart" | "hyperlink" | "externalHyperlink")) {
+            if !refs
+                .values()
+                .any(|(k, _)| matches!(k.as_str(), "chart" | "hyperlink" | "externalHyperlink"))
+            {
                 continue;
             }
             let drawing_xml = xml(zip, target, &mut budget)?;

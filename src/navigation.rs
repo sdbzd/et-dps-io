@@ -48,16 +48,25 @@ impl Part<'_> {
         if let Some(id) = rid {
             link["relationship"] = json!(id);
         }
-        let action = n.attribute("action").filter(|_|drawing).unwrap_or_default();
+        let action = n
+            .attribute("action")
+            .filter(|_| drawing)
+            .unwrap_or_default();
         let command = action.split('?').next().unwrap_or_default();
         // Relative and custom jumps are commands. Old editors sometimes
         // leave a stale r:id on them after changing a fixed target.
-        if matches!(command,"ppaction://hlinkshowjump"|"ppaction://customshow"|"ppaction://macro") {
+        if matches!(
+            command,
+            "ppaction://hlinkshowjump" | "ppaction://customshow" | "ppaction://macro"
+        ) {
             link["kind"] = json!("action");
             return;
         }
         let slide_jump = command == "ppaction://hlinksldjump";
-        let external_jump = matches!(command,"ppaction://hlinkfile"|"ppaction://program"|"ppaction://hlinkpres");
+        let external_jump = matches!(
+            command,
+            "ppaction://hlinkfile" | "ppaction://program" | "ppaction://hlinkpres"
+        );
         let Some(id) = rid else {
             if link["location"].as_str().is_some_and(|s| !s.is_empty()) {
                 link["kind"] = json!("internal");
@@ -191,7 +200,10 @@ fn actions_require_compatible_links() {
     <hlinkClick e:id="other" r:id="outside"/>
     </root>"#;
     let doc = roxmltree::Document::parse(data).unwrap();
-    let refs = HashMap::from([("outside".into(), ("externalHyperlink".into(), "https://example.invalid".into()))]);
+    let refs = HashMap::from([(
+        "outside".into(),
+        ("externalHyperlink".into(), "https://example.invalid".into()),
+    )]);
     let mut nav = Navigation::new();
     let mut value = json!({});
     nav.part(&refs).drawing(doc.root_element(), &mut value);
@@ -199,6 +211,6 @@ fn actions_require_compatible_links() {
     assert_eq!(items[0]["warning"], "wrong relationship type");
     assert_eq!(items[1]["warning"], "missing relationship");
     assert_eq!(items[2]["kind"], "action");
-    assert!(items[..3].iter().all(|x|x["target"].is_null()));
+    assert!(items[..3].iter().all(|x| x["target"].is_null()));
     assert_eq!(items[3]["target"], "https://example.invalid");
 }

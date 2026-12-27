@@ -52,12 +52,14 @@ fn resolve(source: &str, target: &str) -> Result<String> {
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
-fn rel_attr<'a>(n: Node<'a,'_>, key: &str) -> Option<&'a str> {
-    n.attribute((REL,key)).or_else(||n.attribute((STRICT_REL,key))).filter(|s| !s.is_empty())
+fn rel_attr<'a>(n: Node<'a, '_>, key: &str) -> Option<&'a str> {
+    n.attribute((REL, key))
+        .or_else(|| n.attribute((STRICT_REL, key)))
+        .filter(|s| !s.is_empty())
 }
 
-pub(super) fn relationship_id<'a>(n: Node<'a,'_>) -> Option<&'a str> {
-    rel_attr(n,"id")
+pub(super) fn relationship_id<'a>(n: Node<'a, '_>) -> Option<&'a str> {
+    rel_attr(n, "id")
 }
 
 pub(super) fn links(
@@ -77,7 +79,7 @@ pub(super) fn links(
         .children()
         .filter(|r| r.is_element())
     {
-        let Some((namespace, typ)) = r.attribute("Type").and_then(|t|t.rsplit_once('/')) else {
+        let Some((namespace, typ)) = r.attribute("Type").and_then(|t| t.rsplit_once('/')) else {
             continue;
         };
         if !matches!(namespace, REL | STRICT_REL) {
@@ -265,7 +267,10 @@ fn shapes(parent: Node, depth: u32, nav: &mut crate::navigation::Part<'_>) -> Re
             }
         }
         if kind == "pic" {
-            s["embed"] = json!(node.descendants().find(|n| is(*n, "blip")).and_then(|n| rel_attr(n,"embed")));
+            s["embed"] = json!(node
+                .descendants()
+                .find(|n| is(*n, "blip"))
+                .and_then(|n| rel_attr(n, "embed")));
         }
         out.push(s);
     }
