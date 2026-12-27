@@ -57,13 +57,20 @@ def sheet(a,b,counts):
     counts["merges"]+=len(a["merges"])
     left,right=a["cells"],b["cells"]
     for c in b["cells"].values():
-        if "formula_info" in c:
+        if "formula_info" in c and "charts" in a:
             counts["binary_formulas"]+=1
-            require(bool(c.get("formula","")[1:]),"empty formula")
+            if "formula_anchor" in c:
+                anchor=c["formula_anchor"]
+                group=b["formula_groups"][c["array_group"]]
+                require(group["kind"]=="array" and group["anchor"]==anchor and
+                        group["formula"]==right[anchor]["formula"] and group["formula"].startswith("={"),
+                        "array formula reference")
+            else:
+                require(bool(c.get("formula","")[1:]),"empty formula")
             if c["formula_info"]["shared"]:
                 counts["shared"]+=1
     counts["formula_errors"]+=b["unsupported_formulas"]
-    counts["formulas"]+=sum("formula" in c for c in right.values())
+    counts["formulas"]+=sum("formula" in c or "formula_anchor" in c for c in right.values())
     diff=[]
     for pos in sorted(left.keys()|right.keys()):
         x=left.get(pos)
@@ -107,6 +114,12 @@ def biff_styles(path,b,counts):
     for xf,s in zip(book.xf_list,b["styles"]):
         require((xf.font_index,xf.format_key,xf.alignment.hor_align,xf.alignment.vert_align)==
                 (s["font"],s["number_format"],s["horizontal"],s["vertical"]),"XF fields")
+        require(bool(xf.is_style)==s["is_style"],"XF kind")
+        mask=sum(getattr(xf,"_"+name+"_flag")<<i for i,name in enumerate(
+                ("format","font","alignment","border","background","protection")))
+        require(mask==s["attribute_mask"],"XF attribute flags")
+        require([getattr(xf.border,side+"_colour_index") for side in ("left","right","top","bottom")]==
+                s["border_colors"],"XF border colors")
         counts["xf"]+=1
     for i,f in enumerate(book.font_list):
         if i==4:

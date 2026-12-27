@@ -185,7 +185,10 @@ class Features(unittest.TestCase):
         for actual,expected in zip(shapes[5126]["page_box"],[731,2814,303,302]):
             self.assertAlmostEqual(actual,expected,places=5)
         self.assertEqual(shapes[23556]["group_id"],23553)
-        self.assertTrue(any(s["group_id"]==23556 for s in children))
+        # 23556 is an empty nested group. The next sibling stays with 23553.
+        self.assertFalse(any(s["group_id"]==23556 for s in children))
+        self.assertEqual(shapes[23557]["group_id"],23553)
+        self.assertAlmostEqual(shapes[23556]["page_box"][0],1014+(1777688-1609518)*5652/8972963)
 
     def test_table_coordinates(self):
         shapes=self.read("table_test.ppt")["slides"][0]["shapes"]
@@ -224,7 +227,7 @@ class Features(unittest.TestCase):
         self.assertEqual(v["cache_id"],0)
         self.assertEqual(v["cache_part"],"/_SX_DB_CUR/0003")
         self.assertEqual([x["value"] for x in c["fields"][3]["items"]],[True,False])
-        self.assertEqual([r[3]["shared_index"] for r in c["records"]],[0,1,1])
+        self.assertEqual([r[3]["shared_index"] for r in c["records"]],[0,1,0])
 
     def test_binary_cache_selection(self):
         doc=self.read("pivot_row_header.xls")
@@ -251,3 +254,61 @@ class Features(unittest.TestCase):
         v,c=self.binary_pivot("pivot-getpivotdata.xls")
         self.assertEqual(v["source"]["sheet"],"Data")
         self.assertEqual(len(c["records"]),4)
+
+    def test_array_formula_expression(self):
+        tab=self.read("inline-array.xls")["sheets"][0]
+        groups=tab["formula_groups"]
+        self.assertEqual([g["formula"] for g in groups],[
+            "={1,2;3,4}","={1,2,3;4,5,6}","={1,2;3,4;5,6}"])
+        self.assertEqual(tab["cells"]["B2"]["formula"],groups[0]["formula"])
+        self.assertEqual(tab["cells"]["C3"]["formula_anchor"],"B2")
+        self.assertEqual(tab["cells"]["C3"]["value"],4)
+        self.assertEqual(tab["cells"]["C10"]["formula_anchor"],"B8")
+
+    def test_xml_shared_overlap(self):
+        s=self.read("testSharedFormulasSetBlank.xlsx")["sheets"][0]
+        self.assertEqual([g["range"] for g in s["formula_groups"]],["A1:A10","A6:A8"])
+        cells=s["cells"]
+        self.assertEqual(cells["A2"]["formula_info"]["anchor"],"A1")
+        self.assertEqual(cells["A3"]["formula_info"]["kind"],"normal")
+        self.assertEqual(cells["A7"]["formula_info"]["anchor"],"A6")
+        self.assertEqual(cells["A9"]["formula_info"]["anchor"],"A1")
+        shifted=self.read("TestShiftRowSharedFormula.xlsx")["sheets"][0]["cells"]
+        self.assertEqual(shifted["E5"]["formula_info"]["anchor"],"D5")
+        self.assertEqual(shifted["E5"]["formula"],"=SUM(E2:E4)")
+        self.assertEqual(shifted["E6"]["formula_info"]["anchor"],"E6")
+
+    def test_custom_sheet_styles(self):
+        from tempfile import TemporaryDirectory
+        from openpyxl import Workbook
+        from openpyxl.styles import Font,PatternFill,Alignment,Border,Side
+        with TemporaryDirectory() as tmp:
+            book=Workbook()
+            tab=book.active
+            tab["A1"]=10
+            tab["A1"].font=Font(name="等线",bold=True,color="FF112233")
+            tab["A1"].fill=PatternFill("solid",fgColor="FF00CCAA")
+            tab["A1"].number_format='0.000"元"'
+            tab["A1"].alignment=Alignment(horizontal="right")
+            tab["B2"].border=Border(left=Side(style="thin",color="FFFF0000"))
+            tab.freeze_panes="B2"
+            tab.row_dimensions[3].hidden=True
+            tab.column_dimensions["C"].width=27
+            path=Path(tmp)/"custom.et"
+            book.save(path)
+            result=self.read(path)
+            sheet=result["sheets"][0]
+            style=result["styles"][sheet["cells"]["A1"]["style"]]
+            font=result["fonts"][int(style["fontId"])]
+            self.assertEqual(font["name"]["val"],"等线")
+            self.assertEqual(font["color"]["rgb"],"FF112233")
+            self.assertIn("b",font)
+            self.assertEqual(result["fills"][int(style["fillId"])]["patternFill"]["fgColor"]["rgb"],"FF00CCAA")
+            self.assertEqual(result["custom_formats"][style["numFmtId"]],'0.000"元"')
+            self.assertEqual(style["alignment"]["horizontal"],"right")
+            border=result["styles"][sheet["blank_styles"]["B2"]]["borderId"]
+            self.assertEqual(result["borders"][int(border)]["left"]["style"],"thin")
+            self.assertTrue(sheet["frozen"])
+            self.assertEqual(sheet["pane"]["topLeftCell"],"B2")
+            self.assertEqual(sheet["rows"][0]["hidden"],"1")
+            self.assertEqual(float(sheet["columns"][0]["width"]),27.0)

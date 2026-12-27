@@ -83,6 +83,7 @@ pub(super) fn links(
                 | "chart"
                 | "drawing"
                 | "worksheet"
+                | "styles"
                 | "chartsheet"
                 | "pivotTable"
                 | "pivotCacheDefinition"

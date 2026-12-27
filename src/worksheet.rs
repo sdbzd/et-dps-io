@@ -176,3 +176,106 @@ pub(super) fn pivots(
     sheet["pivot_tables"] = json!(out);
     Ok(())
 }
+
+// Preserve the original style tables, including attributes such as theme,
+// tint and applyFont. References remain local indices, not resolved RGB.
+fn props(n:Node)->Value{
+    let mut value=json!({});
+    for a in n.attributes(){value[a.name()]=json!(a.value());}
+    value
+}
+
+fn style_part(n:Node,level:u8)->Value{
+    let mut value=props(n);
+    if level>0{
+        for sub in n.children().filter(|x|x.is_element()&&!is(*x,"extLst")){
+            let name=sub.tag_name().name();
+            let v=style_part(sub,level-1);
+            if name=="stop"{
+                if value[name].is_null(){value[name]=json!([]);}
+                if let Some(items)=value[name].as_array_mut(){items.push(v);}
+            }else{value[name]=v;}
+        }
+    }
+    value
+}
+
+pub(super) fn styles(zip:&mut Zip,budget:&mut u64,refs:&Links,book:&mut Value)->Result<()>{
+    let Some(path)=single(refs,"styles")? else{return Ok(())};
+    let text=xml(zip,path,budget)?;
+    let doc=Document::parse(&text)?;
+    let root=doc.root_element();
+    ensure!(is(root,"styleSheet"),"invalid stylesheet");
+    for (tag,name) in [("fonts","fonts"),("fills","fills"),("borders","borders"),
+        ("cellXfs","styles"),("cellStyleXfs","base_styles"),("cellStyles","named_styles"),("dxfs","differential_styles")]{
+        let list:Vec<_>=child(root,tag).into_iter().flat_map(|x|x.children())
+            .filter(|x|x.is_element() && !is(*x,"extLst")).map(|x|style_part(x,4)).collect();
+        book[name]=Value::Array(list);
+    }
+    let mut formats=json!({});
+    for n in child(root,"numFmts").into_iter().flat_map(|x|x.children()).filter(|x|is(*x,"numFmt")){
+        if let (Some(id),Some(mask))=(n.attribute("numFmtId"),n.attribute("formatCode")){formats[id]=json!(mask);}
+    }
+    book["custom_formats"]=formats;
+    Ok(())
+}
+
+pub(super) fn grid(root:Node,sheet:&mut Value)->Result<()>{
+    let Some(data)=child(root,"sheetData") else{return Ok(())};
+    let mut blanks=serde_json::Map::new();
+    let mut groups=vec![];
+    let mut shared=HashMap::new();
+    let mut rows=Vec::new();
+    for row in data.children().filter(|x|is(*x,"row")){
+        if row.attributes().any(|a|matches!(a.name(),"s"|"ht"|"hidden"|"outlineLevel")){
+            rows.push(props(row));
+        }
+        for c in row.children().filter(|x|is(*x,"c")){
+            let Some(pos)=c.attribute("r") else{continue};
+            let style=c.attribute("s").unwrap_or("0").parse::<u32>()?;
+            let Some(cell)=sheet["cells"].get_mut(pos) else{
+                if style!=0{blanks.insert(pos.to_string(),json!(style));}
+                continue;
+            };
+            cell["style"]=json!(style);
+            let Some(f)=child(c,"f") else{continue};
+            let kind=f.attribute("t").unwrap_or("normal");
+            let mut info=props(f);
+            info["kind"]=json!(kind);
+            if matches!(kind,"shared"|"array"|"dataTable"){
+                if let Some(range)=f.attribute("ref"){
+                    let index=groups.len();
+                    groups.push(json!({"range":range,"kind":kind,"anchor":pos,"expression":f.text(),"si":f.attribute("si")}));
+                    info["group"]=json!(index);
+                    if kind=="shared"{
+                        if let Some(si)=f.attribute("si"){shared.insert(si,index);}
+                    }
+                }
+            }
+            cell["formula_info"]=info;
+        }
+    }
+    // Resolve by shared index, never by containment. A formula range may
+    // contain ordinary cells, overrides, and even a second shared group.
+    if let Some(cells)=sheet["cells"].as_object_mut(){
+        for cell in cells.values_mut(){
+            if cell["formula_info"]["kind"]=="shared"{
+                if let Some(id)=cell["formula_info"]["si"].as_str().and_then(|id|shared.get(id)){
+                    cell["formula_info"]["group"]=json!(id);
+                    cell["formula_info"]["anchor"]=groups[*id]["anchor"].clone();
+                }else{cell["formula_info"]["unresolved"]=json!(true);}
+            }
+        }
+    }
+    let cols:Vec<_>=root.children().filter(|x|is(*x,"cols")).flat_map(|x|x.children())
+        .filter(|x|is(*x,"col")).map(props).collect();
+    sheet["columns"]=Value::Array(cols);
+    sheet["rows"]=Value::Array(rows);
+    sheet["blank_styles"]=Value::Object(blanks);
+    sheet["formula_groups"]=Value::Array(groups);
+    if let Some(pane)=child(root,"sheetViews").and_then(|x|child(x,"sheetView")).and_then(|x|child(x,"pane")){
+        sheet["pane"]=props(pane);
+        sheet["frozen"]=json!(matches!(pane.attribute("state"),Some("frozen"|"frozenSplit")));
+    }
+    Ok(())
+}
