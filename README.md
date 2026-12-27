@@ -94,4 +94,4 @@ python wps_check.py --exe .\target\release\et-dps-io.exe
 
 传入 --exe 或配置 NATIVE_EXE 时，报告分别列出 Python 和 Rust 的结果，两者均通过才判定通过。两项都未设置时只运行 Python，报告中的 rust_tested 为 false。脚本只打开新建测试副本，尝试查找本机类型库中的原生格式枚举，再另存为 ET、DPS 并检查内容。若本机未公开对应枚举，可传入经该版本确认的 --et-id、--dps-id。需独立确认保存格式。结果保存在新建的 wps-* 目录。此项不包含在云端 CI 通过数内。
 
-样本清单见 [WPS 文件来源](wps-cases.tsv) 、[Apache POI 样本摘要](poi.sha256) 和 [LibreOffice 样本摘要](lo.sha256)。解析逻辑参照 [MS-XLS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/) 与 [MS-PPT](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/)。
+样本清单见 [WPS 文件来源](wps-cases.tsv)、[Apache POI 样本摘要](poi.sha256) 和 [LibreOffice 样本摘要](lo.sha256)。解析逻辑参照 [MS-XLS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/) 与 [MS-PPT](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/)。

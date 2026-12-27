@@ -168,15 +168,27 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
                 );
             }
             s["box"] = json!(coords);
-            for (attr,field) in [("flipH","flip_h"),("flipV","flip_v")]{
-                if let Some(x)=x.attribute(attr){s[field]=json!(matches!(x,"true"|"1"));}
-            }
-            if kind=="grpSp"{
-                let mut local=vec![];
-                for (tag,key) in [("chOff","x"),("chOff","y"),("chExt","cx"),("chExt","cy")]{
-                    local.push(child(x,tag).and_then(|n|n.attribute(key)).map(str::parse::<i64>).transpose()?);
+            for (attr, field) in [("flipH", "flip_h"), ("flipV", "flip_v")] {
+                if let Some(x) = x.attribute(attr) {
+                    s[field] = json!(matches!(x, "true" | "1"));
                 }
-                s["child_box"]=json!(local);
+            }
+            if kind == "grpSp" {
+                let mut local = vec![];
+                for (tag, key) in [
+                    ("chOff", "x"),
+                    ("chOff", "y"),
+                    ("chExt", "cx"),
+                    ("chExt", "cy"),
+                ] {
+                    local.push(
+                        child(x, tag)
+                            .and_then(|n| n.attribute(key))
+                            .map(str::parse::<i64>)
+                            .transpose()?,
+                    );
+                }
+                s["child_box"] = json!(local);
             }
             if let Some(a) = x.attribute("rot") {
                 s["rotation"] = json!(a.parse::<i64>()? as f64 / 60000.0);

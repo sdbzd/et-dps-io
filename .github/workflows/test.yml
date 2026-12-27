@@ -29,12 +29,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - run: cargo fmt
-      - shell: python
-        run: |
-          import glob,zlib,base64,pathlib
-          for p in pathlib.Path("src").glob("*.rs"):
-              print("FMT="+p.as_posix()+":"+base64.b64encode(zlib.compress(p.read_bytes().replace(bytes([13,10]),bytes([10])))).decode())
+      - run: cargo fmt --check
       - uses: actions/cache@v5
         with:
           path: |

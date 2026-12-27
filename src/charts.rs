@@ -93,7 +93,7 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
     let rels = links(zip, main, &mut budget)?;
     let raw = xml(zip, main, &mut budget)?;
     let doc = Document::parse(&raw)?;
-    super::worksheet::styles(zip,&mut budget,&rels,book)?;
+    super::worksheet::styles(zip, &mut budget, &rels, book)?;
     let sheets = book["sheets"].as_array_mut().context("workbook sheets")?;
     let mut parts = Parts::new();
     let mut index = HashMap::new();
@@ -121,12 +121,12 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         }
         let data = xml(zip, path, &mut budget)?;
         let xml_sheet = Document::parse(&data)?;
-        super::worksheet::grid(xml_sheet.root_element(),sheet)?;
-        if data.contains("conditionalFormatting") || data.contains("dataValidation"){
-            super::worksheet::rules(xml_sheet.root_element(),sheet);
-        }else{
-            sheet["conditional_formats"]=json!([]);
-            sheet["validations"]=json!([]);
+        super::worksheet::grid(xml_sheet.root_element(), sheet)?;
+        if data.contains("conditionalFormatting") || data.contains("dataValidation") {
+            super::worksheet::rules(xml_sheet.root_element(), sheet);
+        } else {
+            sheet["conditional_formats"] = json!([]);
+            sheet["validations"] = json!([]);
         }
         for drawing in xml_sheet
             .descendants()
