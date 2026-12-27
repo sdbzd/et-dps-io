@@ -1,5 +1,7 @@
 #[path = "arrays.rs"]
 mod arrays;
+#[path="refs.rs"]
+mod refs;
 #[path = "pivot.rs"]
 pub(crate) mod pivot;
 #[path = "rules.rs"]
@@ -360,7 +362,10 @@ where
                             }
                         }
                     }
+                    let source=meta["anchor"].as_str().unwrap_or(&key);
+                    let refs=chart.formulas.references.get(source);
                     cell["formula_info"] = meta;
+                    if let Some(links)=refs{refs::apply(cell,links,&info.sources);}
                     if cell["formula"].is_null()
                         && cell["formula_error"].is_null()
                         && cell["formula_anchor"].is_null()
@@ -463,6 +468,7 @@ fn column_boundaries() {
 #[derive(Default)]
 struct Sources {
     books: Vec<bool>,
+    external:Vec<Option<refs::External>>,
     xti: Vec<(u16, u16, u16)>,
     names: Vec<String>,
 }
@@ -471,7 +477,11 @@ impl Sources {
     fn global(&mut self, tag: u16, b: &[u8]) -> Result<()> {
         match tag {
             0x85 if b.len() >= 8 => self.names.push(string8(&b[7..], b[6] as usize)?),
-            0x1ae => self.books.push(b.len() == 4 && b[2..] == [1, 4]),
+            0x1ae=>{
+                let internal=b.len()==4 && b[2..]==[1,4];
+                self.books.push(internal);
+                self.external.push(if internal{None}else{refs::external(b)});
+            },
             0x17 if b.len() >= 2 => {
                 // A continued table can split an entry. Keep unresolved slots
                 // unresolved instead of shifting later XTI indices.
@@ -591,6 +601,7 @@ impl ChartState {
 
 #[derive(Default)]
 struct FormulaInfo {
+    references:HashMap<String,Vec<u16>>,
     arrays: HashMap<String, usize>,
     records: BTreeMap<String, Value>,
     groups: Vec<Value>,
@@ -611,6 +622,9 @@ impl FormulaInfo {
                     u16at(&tokens[3..]) as u32
                 )));
             }
+            if let Some(links)=refs::scan(tokens).filter(|x|!x.is_empty()){
+                self.references.insert(key.clone(),links);
+            }
             self.records.insert(key, info);
         }
         if tag == 0x4bc || tag == 0x221 {
@@ -618,6 +632,13 @@ impl FormulaInfo {
             let first = addr((u16at(b) as u32, b[4] as u32));
             let last = addr((u16at(&b[2..]) as u32, b[5] as u32));
             let mut g = json!({"kind":if tag==0x4bc{"shared"}else{"array"},"range":format!("{first}:{last}")});
+            let start=if tag==0x4bc{10}else{14};
+            if b.len()>=start{
+                let end=start+u16at(&b[start-2..]) as usize;
+                if let Some(links)=b.get(start..end).and_then(refs::scan).filter(|x|!x.is_empty()){
+                    self.references.insert(first.clone(),links);
+                }
+            }
             if tag == 0x4bc {
                 g["uses"] = json!(b[7]);
             } else {

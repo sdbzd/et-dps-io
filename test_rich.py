@@ -29,7 +29,7 @@ class Rich(unittest.TestCase):
                 self.assertEqual(runs[0]["start"],0)
                 for x,y in zip(runs,runs[1:]):
                     self.assertEqual(x["end"],y["start"])
-        run=next(b for b in blocks if b["text"]=="机柜式服务器")["character_runs"][0]
+        run=next(b for b in blocks if b["text"]=="机架式服务器")["character_runs"][0]
         self.assertEqual((run["font"],run["size_pt"],run["shadow"]),(9,24,True))
 
     def test_utf16_offsets(self):
@@ -62,3 +62,33 @@ class Rich(unittest.TestCase):
         p=block["paragraph_runs"][0]
         self.assertTrue(p["bullet"])
         self.assertEqual(p["bullet_char"],"☺")
+
+    def test_sheet_span(self):
+        left=self.read("FormulaSheetRange.xls")["sheets"][0]["cells"]
+        right=self.read("FormulaSheetRange.xlsx")["sheets"][0]["cells"]
+        for addr,expected in {"D11":"=SUM(Sheet2:Sheet5!A11)","D12":"=SUM(Sheet2:Sheet5!A12:C12)"}.items():
+            self.assertEqual(left[addr]["formula"],expected)
+            self.assertEqual(left[addr]["formula"],right[addr]["formula"])
+            ref,=left[addr]["formula_info"]["sheet_references"]
+            self.assertEqual([ref["first"],ref["last"],ref["external"]],["Sheet2","Sheet5",False])
+
+    def test_external_refs(self):
+        sheet=self.read("FormulaRefs.xls")["sheets"][0]["cells"]
+        self.assertEqual(sheet["B2"]["formula"],"=B1")
+        self.assertEqual(sheet["B3"]["formula"],"=Sheet1!B1")
+        self.assertEqual(sheet["B4"]["formula"],"='[Formulas2.xls]Sheet1'!B2")
+        self.assertEqual(sheet["B5"]["formula"],"='[FormulaRefs.xls]Sheet1'!B1")
+        for row in [4,5]:
+            ref,=sheet[f"B{row}"]["formula_info"]["sheet_references"]
+            self.assertTrue(ref["external"])
+        self.assertFalse(sheet["B3"]["formula_info"]["sheet_references"][0]["external"])
+
+    def test_formula_reference_preservation(self):
+        cells=self.read("3dFormulas.xls")["sheets"][0]["cells"]
+        self.assertEqual(cells["A5"]["formula"],"='S2'!A1")
+        self.assertEqual(cells["A7"]["formula"],"=SUM('Sh3'!A1:A4)")
+        named=self.read("case20.ett")["sheets"][1]["cells"]["B10"]
+        self.assertEqual(named["formula"],"=OFFSET('sales analysis (1)'!$O$4,6*(ROW()-5),0)")
+        self.assertEqual(named["formula_info"]["sheet_references"][0]["first"],"sales analysis (1)")
+        self.assertEqual(self.read("IfFormulaTest.xls")["sheets"][0]["cells"]["A4"]["formula"],
+                         '=IF(A3=A1,"A1","A2")')
