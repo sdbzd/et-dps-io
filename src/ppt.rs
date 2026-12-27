@@ -1,4 +1,6 @@
 //! MS-PPT current revision. Never scan arbitrary byte sequences for text.
+#[path = "timing.rs"]
+mod timing;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -317,12 +319,27 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                 let mut d = Drawing::default();
                 drawing(slide.data, 0, &mut d, &slots)?;
                 let mut page = json!({"id":id,"outline":[],"drawing":d.texts,"shapes":d.shapes});
+                if group == 0 {
+                    page["hidden"] = json!(false);
+                    page["timeline"] = json!([]);
+                }
                 for atom in records(slide.data) {
                     let a = atom?;
                     if a.tag == 1007 && group != 2 {
+                        let flags = short(a.data, 20)?;
+                        page["inherit"] = json!({"objects":flags&1!=0,"scheme":flags&2!=0,"background":flags&4!=0});
                         page["layout"] = json!(word(a.data, 0)?);
                         page["master_id"] = json!(word(a.data, 12)?);
                         page["notes_id"] = json!(word(a.data, 16)?);
+                    }
+                    if a.tag == 1017 && group == 0 {
+                        let transition = timing::transition(a.data)?;
+                        page["hidden"] = transition["hidden"].clone();
+                        page["transition"] = transition;
+                    }
+                    if a.tag == 5000 && group == 0 {
+                        let timeline = timing::timeline(a.data, &page)?;
+                        page["timeline"] = timeline;
                     }
                     if a.tag == 1009 && group == 2 {
                         page["owner"] = json!(word(a.data, 0)?);
@@ -343,6 +360,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
         }
     }
     let [mut slides, masters, notes] = groups;
+    timing::resolve(&mut slides, &masters)?;
     let mut by_id = HashMap::new();
     for n in notes {
         by_id.insert(n["id"].as_u64().unwrap(), n);

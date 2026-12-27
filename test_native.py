@@ -26,6 +26,16 @@ class Native(unittest.TestCase):
         self.assertEqual(len(lines), len(paths))
         return lines
 
+    def test_wps_verifier(self):
+        from wps_check import verify
+        for name,ext in [("book.xlsx","et"),("deck.pptx","dps")]:
+            report=verify(self.root/name,ext,self.exe)
+            self.assertEqual(set(report),{"python","rust"})
+            self.assertTrue(all(t["passed"] for t in report.values()),report)
+        failure=verify(self.root/"book.xlsx","et",self.root/"absent.exe")
+        self.assertTrue(failure["python"]["passed"])
+        self.assertFalse(failure["rust"]["passed"])
+
     def test_failure_isolation(self):
         good = self.root/"book.xlsx"
         bad = self.root/"破损文件.et"
