@@ -20,7 +20,6 @@ jobs:
     env:
       POI_DIR: poi-cases
       NATIVE_EXE: ${{ inputs.platform == 'ubuntu-latest' && 'target/release/et-dps-io' || 'target/x86_64-pc-windows-msvc/release/et-dps-io.exe' }}
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v6
@@ -65,7 +64,7 @@ jobs:
       - name: Verify Windows portable distribution
         if: runner.os == 'Windows'
         id: package
-        run: python tools/windows_package.py
+        run: python -m tools.windows_package
       - name: Stage optional manual build
         if: runner.os != 'Windows'
         shell: python

@@ -2,7 +2,7 @@
 
 [![reader-tests](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml/badge.svg)](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml)
 
-Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。运行原生程序无需安装 Python、Office 或 WPS。当前为 0.2.0-rc.1，Windows x64 只读候选版。详见 [候选版说明](RELEASE.md)。
+Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。Windows x64 版只需复制一个 `et-dps-io.exe` 即可运行。无需另装 VC++ 运行库、Rust、Python、Office 或 WPS。当前为 0.2.0-rc.1，Windows x64 只读候选版。详见 [候选版说明](RELEASE.md)。
 
 ## 使用
 
@@ -19,8 +19,8 @@ et-dps-io.exe report.et meeting.dps > result.jsonl
 从源码构建使用 Rust stable 和 Cargo。库接口为 et_dps_io::read(path) 和 et_dps_io::inspect(bytes)。
 
 ```sh
-cargo build --release --locked
-cargo test --locked
+cargo build --release --locked --target x86_64-pc-windows-msvc
+cargo test --release --locked --all-targets --target x86_64-pc-windows-msvc
 ```
 
 ## 导出 DPS、DPT 和 PPT 中的图片
@@ -84,7 +84,7 @@ et-dps-io.exe --extract-images meeting-images meeting.dps
 
 ## 兼容性回归
 
-推送和拉取请求默认仅在 Windows x64 编译并测试。手动运行可选择其他平台。Python 是比对工具。外部测试文件按提交和 SHA-256 锁定，仅在测试时下载，仓库及构建产物不包含这些文件。
+推送和拉取请求默认仅在 Windows x64 编译并测试。手动运行可选择其他平台。Windows 打包会核对已链接的系统 DLL，将 EXE 单独复制到新的中文目录中，整批读取所有样本并确认输入文件摘要没有变化。Python 是比对工具。外部测试文件按提交和 SHA-256 锁定，仅在测试时下载，仓库及构建产物不包含这些文件。
 
 | 样本组 | 文件数 | 代表性内容 |
 |---|---:|---|
@@ -101,7 +101,7 @@ et-dps-io.exe --extract-images meeting-images meeting.dps
 python -m pip install -r requirements.txt
 python fetch_cases.py
 $env:POI_DIR = "poi-cases"
-$env:NATIVE_EXE = "target/release/et-dps-io.exe"
+$env:NATIVE_EXE = "target/x86_64-pc-windows-msvc/release/et-dps-io.exe"
 python -m unittest -v
 python compare.py $env:NATIVE_EXE
 ```
