@@ -47,7 +47,13 @@ pub(super) struct Layers {
     pub(super) masters: BTreeMap<String, Value>,
 }
 
-fn layer(zip: &mut Zip, path: &str, budget: &mut u64, kind: &str) -> Result<Value> {
+fn layer(
+    zip: &mut Zip,
+    path: &str,
+    budget: &mut u64,
+    kind: &str,
+    nav: &mut crate::navigation::Part<'_>,
+) -> Result<Value> {
     let raw = xml(zip, path, budget)?;
     let doc = Document::parse(&raw)?;
     let root = doc.root_element();
@@ -55,7 +61,7 @@ fn layer(zip: &mut Zip, path: &str, budget: &mut u64, kind: &str) -> Result<Valu
     let body = child(root, "cSld").context("missing layout body")?;
     let tree = child(body, "spTree").context("missing layout shape tree")?;
     Ok(
-        json!({"name":body.attribute("name"),"shapes":shapes(tree,0)?,
+        json!({"name":body.attribute("name"),"shapes":shapes(tree,0,nav)?,
         "type":root.attribute("type"),"show_master_shapes":!matches!(root.attribute("showMasterSp"),Some("false"|"0"))}),
     )
 }
@@ -67,17 +73,33 @@ impl Layers {
         refs: &Links,
         items: &mut [Value],
         budget: &mut u64,
+        navigation: &mut crate::navigation::Navigation,
     ) -> Result<Option<String>> {
         let Some(path) = target(refs, "slideLayout")? else {
             return Ok(None);
         };
         if !self.layouts.contains_key(path) {
-            let mut layout = layer(zip, path, budget, "sldLayout")?;
             let layout_refs = links(zip, path, budget)?;
+            let mut layout = layer(
+                zip,
+                path,
+                budget,
+                "sldLayout",
+                &mut navigation.part(&layout_refs),
+            )?;
             if let Some(master) = target(&layout_refs, "slideMaster")? {
                 if !self.masters.contains_key(master) {
-                    self.masters
-                        .insert(master.to_string(), layer(zip, master, budget, "sldMaster")?);
+                    let master_refs = links(zip, master, budget)?;
+                    self.masters.insert(
+                        master.to_string(),
+                        layer(
+                            zip,
+                            master,
+                            budget,
+                            "sldMaster",
+                            &mut navigation.part(&master_refs),
+                        )?,
+                    );
                 }
                 layout["master_part"] = json!(master);
                 let masters = self.masters[master]["shapes"]

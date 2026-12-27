@@ -129,6 +129,16 @@ def biff_styles(path,b,counts):
         require((f.name,f.height,f.weight)==(s["name"],s["height_twips"],s["weight"]),"font")
         counts["fonts"]+=1
     for sheet,tab in zip(book.sheets(),b["sheets"]):
+        require(len(sheet.hyperlink_list) == len(tab["hyperlinks"]), "BIFF hyperlink count")
+        for src, link in zip(sheet.hyperlink_list, tab["hyperlinks"]):
+            start = get_column_letter(src.fcolx + 1) + str(src.frowx + 1)
+            end = get_column_letter(src.lcolx + 1) + str(src.lrowx + 1)
+            area = start if start == end else f"{start}:{end}"
+            require(link["range"] == area, "BIFF hyperlink range")
+            require((link.get("target"), link.get("location"), link.get("tooltip"), link.get("display"))
+                    == (src.url_or_path, src.textmark, src.quicktip, src.desc),
+                    f"BIFF hyperlink destination or label at {area}")
+            counts["biff_links"] += 1
         for (r,c),expected in sheet.rich_text_runlist_map.items():
             cell=tab["cells"][get_column_letter(c+1)+str(r+1)]
             rich=b["rich_strings"][str(cell["rich_string"])]

@@ -5,6 +5,7 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 mod charts;
+mod navigation;
 mod ppt;
 mod pptx;
 mod sheet;

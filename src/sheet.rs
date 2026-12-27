@@ -1,7 +1,11 @@
 #[path = "arrays.rs"]
 mod arrays;
+#[path = "biff_links.rs"]
+mod biff_links;
 #[path = "pivot.rs"]
 pub(crate) mod pivot;
+#[path = "printing.rs"]
+pub(crate) mod printing;
 #[path = "refs.rs"]
 mod refs;
 #[path = "rules.rs"]
@@ -67,6 +71,8 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
+    links: biff_links::Links,
+    printing: printing::Settings,
     rich: Vec<(String, u32)>,
     pivots: pivot::Views,
     rules: rules::Rules,
@@ -243,6 +249,8 @@ fn biff(data: &[u8]) -> Result<Biff> {
                     }
                 }
                 tab.layout(tag, b)?;
+                tab.printing.read(tag, b);
+                tab.links.read(tag, b, &data[pos + 4 + size..]);
                 tab.formulas.parse(tag, b)?;
                 tab.rules.read(tag, b)?;
                 tab.pivots.read(tag, b, &result.pivots)?;
@@ -254,6 +262,9 @@ fn biff(data: &[u8]) -> Result<Biff> {
                     }
                 }
                 result.sources.global(tag, b)?;
+                if tag == 0x18 {
+                    printing::name(b, &mut result);
+                }
                 result.global(tag, b)?;
                 result.pivots.read(tag, b)?;
             }
@@ -363,6 +374,8 @@ where
                     }
                 }
                 chart.rules.write(&mut page);
+                chart.printing.write(&mut page);
+                chart.links.write(&mut page);
                 chart.pivots.write(&mut page);
                 page["formula_groups"] = json!(chart.formulas.groups);
                 for (key, meta) in chart.formulas.records {

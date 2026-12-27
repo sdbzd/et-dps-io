@@ -7,9 +7,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 fn rid(n: Node) -> Option<String> {
-    n.attributes()
-        .find(|a| a.name() == "id" && a.namespace().is_some())
-        .map(|a| a.value().to_owned())
+    super::pptx::relationship_id(n).map(str::to_owned)
 }
 
 fn source(n: Node) -> Value {
@@ -99,6 +97,8 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         BTreeMap::new()
     });
     let sheets = book["sheets"].as_array_mut().context("workbook sheets")?;
+    crate::sheet::printing::areas(doc.root_element(), sheets);
+    let mut nav = crate::navigation::Navigation::new();
     let mut parts = Parts::new();
     let mut index = HashMap::new();
     let mut caches = BTreeMap::new();
@@ -111,9 +111,14 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         let Some(id) = sheet["name"].as_str().and_then(|s| index.get(s)) else {
             continue;
         };
-        let Some((_, path)) = rels.get(id) else {
+        let Some((kind, path)) = rels.get(id) else {
+            sheet["metadata_skipped"] = json!("missing sheet relationship");
             continue;
         };
+        if !matches!(kind.as_str(), "worksheet" | "chartsheet") {
+            sheet["metadata_skipped"] = json!("wrong sheet relationship type");
+            continue;
+        }
         let sheet_rels = links(zip, path, &mut budget)?;
         super::worksheet::pivots(zip, &mut budget, &sheet_rels, sheet, &mut caches)?;
         // Preserve the grid when a very large part exceeds the optional XML scan budget.
@@ -126,12 +131,15 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         let data = xml(zip, path, &mut budget)?;
         let xml_sheet = Document::parse(&data)?;
         super::worksheet::grid(xml_sheet.root_element(), sheet, &rich)?;
+        nav.part(&sheet_rels)
+            .worksheet(xml_sheet.root_element(), sheet);
         if data.contains("conditionalFormatting") || data.contains("dataValidation") {
             super::worksheet::rules(xml_sheet.root_element(), sheet);
         } else {
             sheet["conditional_formats"] = json!([]);
             sheet["validations"] = json!([]);
         }
+        let mut objects = Vec::new();
         for drawing in xml_sheet
             .descendants()
             .filter(|n| is(*n, "drawing"))
@@ -144,11 +152,27 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
                 continue;
             }
             let refs = links(zip, target, &mut budget)?;
-            if !refs.values().any(|(k, _)| k == "chart") {
+            // A picture or a button can own a hyperlink independently of
+            // any chart. Skip unrelated parts as in previous versions.
+            if !refs
+                .values()
+                .any(|(k, _)| matches!(k.as_str(), "chart" | "hyperlink" | "externalHyperlink"))
+            {
                 continue;
             }
             let drawing_xml = xml(zip, target, &mut budget)?;
             let drawing_doc = Document::parse(&drawing_xml)?;
+            let mut part_links = nav.part(&refs);
+            for owner in drawing_doc.descendants().filter(|n| is(*n, "cNvPr")) {
+                let mut object = Value::Null;
+                part_links.drawing(owner, &mut object);
+                if !object.is_null() {
+                    object["drawing_part"] = json!(target);
+                    object["shape_id"] = json!(owner.attribute("id"));
+                    object["name"] = json!(owner.attribute("name"));
+                    objects.push(object);
+                }
+            }
             for node in drawing_doc.descendants().filter(|n| is(*n, "chart")) {
                 let Some(id) = rid(node) else { continue };
                 let part = attach(zip, &mut budget, &refs, &id, &mut parts)?;
@@ -157,6 +181,9 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
                     .context("sheet charts")?
                     .push(json!({"part":part,"relationship":id}));
             }
+        }
+        if !objects.is_empty() {
+            sheet["drawing_hyperlinks"] = Value::Array(objects);
         }
     }
     book["rich_strings"] = json!(rich);
