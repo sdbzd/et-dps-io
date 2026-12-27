@@ -37,6 +37,15 @@ jobs:
             target
           key: ${{ runner.os }}-release-v1-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --locked
+      - name: Inventory target dependencies
+        shell: python
+        run: |
+          import json, subprocess, pathlib
+          data=json.loads(subprocess.check_output(["cargo","metadata","--format-version","1","--locked","--filter-platform","x86_64-pc-windows-msvc"]))
+          for pkg in data["packages"]:
+              path=pathlib.Path(pkg["manifest_path"]).parent
+              files=[p.name for p in path.iterdir() if p.name.lower().startswith(("license","licence","copying","notice","copyright"))]
+              print("DEPENDENCY",pkg["name"],pkg["version"],pkg["license"],pkg["license_file"],files)
       - run: cargo test --release --locked --lib
       - uses: actions/cache@v5
         with:
