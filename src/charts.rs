@@ -96,6 +96,7 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
     let sheets = book["sheets"].as_array_mut().context("workbook sheets")?;
     let mut parts = Parts::new();
     let mut index = HashMap::new();
+    let mut caches=BTreeMap::new();
     for n in doc.descendants().filter(|n| is(*n, "sheet")) {
         if let (Some(name), Some(id)) = (n.attribute("name"), rid(n)) {
             index.insert(name, id);
@@ -109,11 +110,23 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
             continue;
         };
         let sheet_rels = links(zip, path, &mut budget)?;
-        if !sheet_rels.values().any(|(k, _)| k == "drawing") {
+        super::worksheet::pivots(zip,&mut budget,&sheet_rels,sheet,&mut caches)?;
+        // Preserve the grid when a very large part exceeds the optional XML scan budget.
+        let idx=zip.index_for_name(path).context("worksheet part")?;
+        let size=zip.by_index(idx)?.size();
+        if size>budget.min(32*1024*1024){
+            sheet["metadata_skipped"]=json!("XML limit");
             continue;
         }
-        let data = xml(zip, path, &mut budget)?;
+        let data=xml(zip,path,&mut budget)?;
+        if !data.contains("conditionalFormatting") && !data.contains("dataValidation") &&
+            !sheet_rels.values().any(|(k,_)|k=="drawing"){
+            sheet["conditional_formats"]=json!([]);
+            sheet["validations"]=json!([]);
+            continue;
+        }
         let xml_sheet = Document::parse(&data)?;
+        super::worksheet::rules(xml_sheet.root_element(),sheet);
         for drawing in xml_sheet
             .descendants()
             .filter(|n| is(*n, "drawing"))
@@ -141,6 +154,7 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
             }
         }
     }
+    book["pivot_caches"]=json!(caches);
     book["chart_parts"] = json!(parts);
     Ok(())
 }

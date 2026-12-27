@@ -1,4 +1,6 @@
 //! PresentationML traversal follows relationships, never ZIP member order.
+#[path="layout.rs"]
+mod layout;
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
@@ -82,6 +84,7 @@ pub(super) fn links(
                 | "drawing"
                 | "worksheet"
                 | "chartsheet"
+                | "pivotTable" | "pivotCacheDefinition" | "pivotCacheRecords"
         ) {
             continue;
         }
@@ -138,6 +141,10 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
             .find(|n| n.is_element() && n.tag_name().name().starts_with("nv"))
             .and_then(|n| child(n, "cNvPr"));
         let mut s = json!({"kind":kind,"name":info.and_then(|n|n.attribute("name")),"id":info.and_then(|n|n.attribute("id"))});
+        if let Some(ph)=node.children().find(|n|n.is_element()&&n.tag_name().name().starts_with("nv"))
+            .and_then(|nv|child(nv,"nvPr")).and_then(|pr|child(pr,"ph")){
+            s["placeholder"]=json!({"index":ph.attribute("idx").unwrap_or("0").parse::<u32>()?,"type":ph.attribute("type").unwrap_or("obj")});
+        }
         let transform = child(node, "xfrm").or_else(|| {
             child(node, "spPr")
                 .or_else(|| child(node, "grpSpPr"))
@@ -205,6 +212,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
     ensure!(is(root, "presentation"), "wrong presentation root");
     let size = child(root, "sldSz").map(|n| [n.attribute("cx"), n.attribute("cy")]);
     let mut pages = vec![];
+    let mut layers=layout::Layers::default();
     let mut parts = std::collections::BTreeMap::new();
     let mut ids = HashSet::new();
     let mut targets = HashSet::new();
@@ -253,10 +261,12 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
             }
             let mut page_shapes = shapes(tree, 0)?;
             super::charts::slide(zip, &mut budget, &refs, &mut page_shapes, &mut parts)?;
-            pages.push(json!({"id":id,"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
+            let layout=layers.resolve(zip,&refs,&mut page_shapes,&mut budget)?;
+            pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
+                "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
         }
     }
-    Ok(json!({"format":"PPTX","slides":pages,"size_emu":size,"chart_parts":parts}))
+    Ok(json!({"format":"PPTX","slides":pages,"layouts":layers.layouts,"masters":layers.masters,"size_emu":size,"chart_parts":parts}))
 }
 
 #[test]

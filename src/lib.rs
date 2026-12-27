@@ -8,6 +8,7 @@ mod charts;
 mod ppt;
 mod pptx;
 mod sheet;
+mod worksheet;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 

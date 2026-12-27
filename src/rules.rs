@@ -9,6 +9,7 @@ pub(super) struct Rules{
     validations:Vec<Value>,
     current:Option<(usize,bool)>,
     extensions:usize,
+    legacy_ids:std::collections::HashMap<u16,usize>,
 }
 
 const OPS:[&str;8]=["between","notBetween","equal","notEqual","greaterThan","lessThan","greaterThanOrEqual","lessThanOrEqual"];
@@ -32,6 +33,7 @@ fn ranges(bytes:&[u8])->Result<Vec<String>>{
 
 fn operand(b:&[u8])->Value{
     match (b.first().copied(),b.len()){
+        (Some(0x1e),4) if b[3]==0x13=>json!({"number":-(u16at(&b[1..]) as i32)}),
         (Some(0x1e),3)=>json!({"number":u16at(&b[1..])}),
         (Some(0x1f),9)=>json!({"number":f64::from_le_bytes(b[1..].try_into().unwrap())}),
         (Some(0x1d),2)=>json!({"boolean":b[1]!=0}),
@@ -40,7 +42,7 @@ fn operand(b:&[u8])->Value{
             let c=u16at(&b[3..]);
             json!({"cell":addr((u16at(&b[1..]) as u32,(c&255) as u32)),"relative_row":c&0x8000!=0,"relative_column":c&0x4000!=0})
         }
-        (Some(0x17),n) if n>=3=>match string8(&b[2..],b[1] as usize){Ok(s)=>json!({"text":s}),Err(_)=>json!({"unparsed_tokens":b})},
+        (Some(0x17),n) if n>=3 && n==3+(b[1] as usize)*(1+(b[2]&1) as usize)=>match string8(&b[2..],b[1] as usize){Ok(s)=>json!({"text":s}),Err(_)=>json!({"unparsed_tokens":b})},
         _=>json!({"unparsed_tokens":b})
     }
 }
@@ -77,6 +79,7 @@ impl Rules{
         match tag {
             0x1b0|0x879=>{
                 let list=ranges(b.get(12..).context("short CF header")?)?;
+                if !modern{self.legacy_ids.insert(u16at(&b[2..])>>1,self.groups.len());}
                 self.current=Some((self.groups.len(),modern));
                 self.groups.push(json!({"ranges":list,"expected":u16at(b),"rules":[],"version":if modern{12}else{8}}));
             }
@@ -97,7 +100,18 @@ impl Rules{
                     "operands":operands,"details_partial":modern});
                 self.groups[idx]["rules"].as_array_mut().unwrap().push(rule);
             }
-            0x87b=>self.extensions+=1,
+            0x87b=>{
+                self.extensions+=1;
+                let flags=u32::from_le_bytes(data.get(12..16).context("short CFEx")?.try_into()?);
+                if flags==1{
+                    // CFEx can attach an additional CF12 to an earlier BIFF8 group.
+                    let id=u16at(data.get(16..18).context("missing CFEx ID")?);
+                    let idx=*self.legacy_ids.get(&id).context("unknown CFEx ID")?;
+                    let expected=self.groups[idx]["expected"].as_u64().unwrap_or_default();
+                    self.groups[idx]["expected"]=json!(expected+1);
+                    self.current=Some((idx,true));
+                }
+            },
             0x1be=>self.validations.push(validation(b)?),
             _=>()
         }
