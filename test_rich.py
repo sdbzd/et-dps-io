@@ -92,3 +92,77 @@ class Rich(unittest.TestCase):
         self.assertEqual(named["formula_info"]["sheet_references"][0]["first"],"sales analysis (1)")
         self.assertEqual(self.read("IfFormulaTest.xls")["sheets"][0]["cells"]["A4"]["formula"],
                          '=IF(A3=A1,"A1","A2")')
+
+    def test_same_text_distinct_fonts(self):
+        doc=self.read("duprich2.xls")
+        self.assertNotIn("rich_text_warning",doc)
+        cells=doc["sheets"][0]["cells"]
+        a,b=cells["A1"],cells["A5"]
+        self.assertEqual(a["value"],b["value"])
+        self.assertEqual(a["value"],"Testing")
+        self.assertNotEqual(a["rich_string"],b["rich_string"])
+        def spans(c):
+            data=doc["rich_strings"][str(c["rich_string"])]
+            return [(r["start"],r["end"],r["font"]) for r in data["runs"]]
+        self.assertEqual(spans(a),[(4,6,5),(6,7,0)])
+        self.assertEqual(spans(b),[(3,7,0)])
+
+    def test_highlight_and_table(self):
+        slide=self.read("text-highlight.pptx")["slides"][0]
+        runs=[s["rich_text"]["paragraphs"][0]["runs"][0] for s in slide["shapes"] if s.get("text")]
+        self.assertEqual(runs[0]["style"]["highlight"]["srgbClr"]["val"],"FF0000")
+        self.assertEqual(runs[1]["style"]["highlight"]["schemeClr"]["val"],"accent4")
+        doc=self.read("table-with-different-font-colors.pptx")
+        table=next(s for s in doc["slides"][0]["shapes"] if "table" in s)
+        rich=table["table_rich_text"]
+        for row,items in enumerate(table["table"]):
+            for col,text in enumerate(items):
+                if text=="Text 3":
+                    run=rich[row][col]["paragraphs"][0]["runs"][0]
+                    self.assertEqual(run["text"],text)
+                    self.assertEqual(run["style"]["solidFill"]["srgbClr"]["val"],"00B050")
+                    return
+        self.fail("missing table text")
+
+    def test_inline_and_shared_strings(self):
+        from openpyxl import Workbook
+        from tempfile import TemporaryDirectory
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        main="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        content='<r><rPr><b/><color rgb="FF224488"/></rPr><t>字𠮟</t></r><r><t>ABC</t></r>'
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            book=Workbook()
+            book.active.append(["replace","replace"])
+            book.save(root/"data.xlsx")
+            with ZipFile(root/"data.xlsx") as src,ZipFile(root/"rich.xlsx","w") as out:
+                for path in src.namelist():
+                    data=src.read(path)
+                    if path=="xl/worksheets/sheet1.xml":
+                        x=ET.fromstring(data)
+                        a,b=x.findall(".//{*}c")
+                        a.clear()
+                        a.attrib.update(r="A1",t="inlineStr")
+                        a.append(ET.fromstring(f'<is xmlns="{main}">{content}</is>'))
+                        b.clear()
+                        b.attrib.update(r="B1",t="s")
+                        ET.SubElement(b,"{"+main+"}v").text="0"
+                        data=ET.tostring(x)
+                    elif path=="xl/_rels/workbook.xml.rels":
+                        rel=b'<Relationship Id="rIdRich" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>'
+                        data=data.replace(b"</Relationships>",rel+b"</Relationships>")
+                    elif path=="[Content_Types].xml":
+                        typ=b'<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
+                        data=data.replace(b"</Types>",typ+b"</Types>")
+                    out.writestr(path,data)
+                out.writestr("xl/sharedStrings.xml",f'<sst xmlns="{main}" count="1" uniqueCount="1"><si>{content}</si></sst>')
+            doc=self.read(root/"rich.xlsx")
+            cells=doc["sheets"][0]["cells"]
+            self.assertEqual(cells["A1"]["value"],"字𠮟ABC")
+            self.assertEqual(cells["B1"]["value"],cells["A1"]["value"])
+            self.assertEqual(cells["B1"]["rich_string"],0)
+            data=cells["A1"]["rich_text"]
+            self.assertEqual(data,doc["rich_strings"]["0"])
+            self.assertEqual([r["start"] for r in data["runs"]],[0,3])
+            self.assertIn("b",data["runs"][0]["style"])

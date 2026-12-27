@@ -9,6 +9,7 @@ mod ppt;
 mod pptx;
 mod sheet;
 mod worksheet;
+mod xmltext;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 

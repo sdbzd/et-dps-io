@@ -2,6 +2,8 @@
 mod arrays;
 #[path="refs.rs"]
 mod refs;
+#[path="strings.rs"]
+mod strings;
 #[path = "pivot.rs"]
 pub(crate) mod pivot;
 #[path = "rules.rs"]
@@ -65,6 +67,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
+    rich:Vec<(String,u32)>,
     pivots: pivot::Views,
     rules: rules::Rules,
     formulas: FormulaInfo,
@@ -82,6 +85,8 @@ struct Tab {
 
 #[derive(Default)]
 struct Biff {
+    rich:BTreeMap<u32,Value>,
+    rich_warning:Option<String>,
     pivots: pivot::Sources,
     sources: Sources,
     tabs: HashMap<usize, Tab>,
@@ -230,11 +235,23 @@ fn biff(data: &[u8]) -> Result<Biff> {
         if biff8 && depth == 1 && active.is_none() {
             if let Some(id) = sheet {
                 let tab = result.tabs.entry(id).or_default();
+                if tag==0xfd && b.len()>=10 && !result.rich.is_empty(){
+                    let index=u32::from_le_bytes(b[6..10].try_into()?);
+                    if result.rich.contains_key(&index){
+                        tab.rich.push((addr((u16at(b) as u32,u16at(&b[2..]) as u32)),index));
+                    }
+                }
                 tab.layout(tag, b)?;
                 tab.formulas.parse(tag, b)?;
                 tab.rules.read(tag, b)?;
                 tab.pivots.read(tag, b, &result.pivots)?;
             } else {
+                if tag==0xfc{
+                    match strings::parse(b,&data[pos+4+size..]){
+                        Ok(t)=>result.rich=t,
+                        Err(e)=>result.rich_warning=Some(e.to_string())
+                    }
+                }
                 result.sources.global(tag, b)?;
                 result.global(tag, b)?;
                 result.pivots.read(tag, b)?;
@@ -339,6 +356,9 @@ where
                 .map(|d| format!("{}:{}", addr(d.start), addr(d.end)))
                 .collect();
             if format == "BIFF" {
+                for (key,id) in chart.rich{
+                    if let Some(cell)=map.get_mut(&key){cell["rich_string"]=json!(id);}
+                }
                 chart.rules.write(&mut page);
                 chart.pivots.write(&mut page);
                 page["formula_groups"] = json!(chart.formulas.groups);
@@ -433,6 +453,8 @@ where
                 }
             }
         }
+        result["rich_strings"]=json!(info.rich);
+        if let Some(w)=info.rich_warning{result["rich_text_warning"]=json!(w);}
         result["palette"] = json!(info.palette);
         result["styles"] = json!(info.styles);
         result["fonts"] = json!(info.fonts);

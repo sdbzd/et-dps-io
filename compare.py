@@ -109,6 +109,7 @@ def native(exe,path):
 def biff_styles(path,b,counts):
     if any(x["kind"]=="ChartSheet" for x in b["sheets"]):
         return
+    from openpyxl.utils import get_column_letter
     book=xlrd.open_workbook(str(path),formatting_info=True)
     require(len(b["styles"])==len(book.xf_list),"XF count")
     for xf,s in zip(book.xf_list,b["styles"]):
@@ -128,6 +129,11 @@ def biff_styles(path,b,counts):
         require((f.name,f.height,f.weight)==(s["name"],s["height_twips"],s["weight"]),"font")
         counts["fonts"]+=1
     for sheet,tab in zip(book.sheets(),b["sheets"]):
+        for (r,c),expected in sheet.rich_text_runlist_map.items():
+            cell=tab["cells"][get_column_letter(c+1)+str(r+1)]
+            rich=b["rich_strings"][str(cell["rich_string"])]
+            require([(run["start"],run["font"]) for run in rich["runs"]]==expected,"rich tag runs")
+            counts["rich_cells"]+=1
         for row in tab["rows"]:
             ref=sheet.rowinfo_map[row["row"]]
             require((bool(ref.hidden),ref.height)==(row["hidden"],row["height_twips"]),"row layout")
@@ -156,6 +162,7 @@ def compare(exe,path,counts):
     a,b=read(path),native(exe,path)
     require(a["format"]==b["format"],"format")
     if "sheets" in a:
+        require("rich_text_warning" not in b,b.get("rich_text_warning"))
         require(len(a["sheets"])==len(b["sheets"]),"sheet count")
         for x,y in zip(a["sheets"],b["sheets"]):
             sheet(x,y,counts)

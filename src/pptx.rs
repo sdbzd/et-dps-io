@@ -84,6 +84,7 @@ pub(super) fn links(
                 | "drawing"
                 | "worksheet"
                 | "styles"
+                | "sharedStrings"
                 | "chartsheet"
                 | "pivotTable"
                 | "pivotCacheDefinition"
@@ -196,6 +197,7 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
         }
         if let Some(body) = child(node, "txBody") {
             s["text"] = json!(paragraphs(body));
+            s["rich_text"]=super::xmltext::body(body);
         }
         if kind == "grpSp" {
             s["children"] = Value::Array(shapes(node, depth + 1)?);
@@ -209,15 +211,20 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
             }
             if let Some(table) = node.descendants().find(|n| is(*n, "tbl")) {
                 let mut rows = vec![];
+                let mut rich_rows=vec![];
                 for row in table.children().filter(|n| is(*n, "tr")) {
                     let cells: Vec<_> = row
                         .children()
                         .filter(|n| is(*n, "tc"))
                         .map(|c| child(c, "txBody").map(paragraphs).unwrap_or_default())
                         .collect();
+                    let rich_cells:Vec<_>=row.children().filter(|n|is(*n,"tc"))
+                        .map(|c|child(c,"txBody").map(super::xmltext::body).unwrap_or(Value::Null)).collect();
+                    rich_rows.push(Value::Array(rich_cells));
                     rows.push(cells);
                 }
                 s["table"] = json!(rows);
+                s["table_rich_text"]=Value::Array(rich_rows);
             }
         }
         if kind == "pic" {
@@ -269,6 +276,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                 .and_then(|n| child(n, "spTree"))
                 .context("missing shape tree")?;
             let mut notes = None;
+            let mut notes_rich=None;
             let refs = links(zip, path, &mut budget)?;
             for (typ, target) in refs.values() {
                 if typ != "notesSlide" {
@@ -285,6 +293,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                             bail!("multiple notes bodies");
                         }
                         notes = child(sp, "txBody").map(paragraphs);
+                        notes_rich=child(sp,"txBody").map(super::xmltext::body);
                     }
                 }
             }
@@ -293,7 +302,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
             let layout = layers.resolve(zip, &refs, &mut page_shapes, &mut budget)?;
             super::ppt::geometry::xml_shapes(&mut page_shapes);
             pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
-                "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
+                "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
         }
     }
     Ok(
