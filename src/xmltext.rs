@@ -66,7 +66,7 @@ pub(super) fn spreadsheet_runs(n: Node) -> Option<Value> {
     }
 }
 
-pub(super) fn body(n: Node) -> Value {
+pub(super) fn body(n: Node, nav: &mut crate::navigation::Part<'_>) -> Value {
     let mut offset = 0;
     let mut paragraphs = vec![];
     for p in n.children().filter(|x| is(*x, "p")) {
@@ -77,7 +77,13 @@ pub(super) fn body(n: Node) -> Value {
         let runs: Vec<_> = p
             .children()
             .filter(|x| x.is_element() && matches!(x.tag_name().name(), "r" | "fld" | "br" | "tab"))
-            .map(|x| run(x, &mut offset))
+            .map(|x| {
+                let mut item = run(x, &mut offset);
+                if let Some(style) = child(x, "rPr") {
+                    nav.drawing(style, &mut item);
+                }
+                item
+            })
             .collect();
         paragraphs.push(json!({"start":start,"end":offset,"runs":runs,
             "style":child(p,"pPr").map(|x|style_part(x,5)),
@@ -90,7 +96,7 @@ pub(super) fn body(n: Node) -> Value {
 fn breaks_and_fields() {
     let xml = r#"<txBody><p><r><t>𠮟</t></r><br/><fld id="3" type="slidenum"><t>7</t></fld></p><p><r><t>字</t></r></p></txBody>"#;
     let doc = roxmltree::Document::parse(xml).unwrap();
-    let data = body(doc.root_element());
+    let data = body(doc.root_element(), &mut crate::navigation::Navigation::new().part(&Default::default()));
     assert_eq!(data["utf16_len"], 6);
     let f = &data["paragraphs"][0]["runs"][2];
     assert_eq!(f["start"], 3);

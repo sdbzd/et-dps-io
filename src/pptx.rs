@@ -64,7 +64,8 @@ pub(super) fn links(
         .children()
         .filter(|r| r.is_element())
     {
-        if r.attribute("TargetMode") == Some("External") {
+        let external = r.attribute("TargetMode") == Some("External");
+        if external && !r.attribute("Type").is_some_and(|t| t.ends_with("/hyperlink")) {
             continue;
         }
         let typ = r
@@ -73,6 +74,13 @@ pub(super) fn links(
             .rsplit('/')
             .next()
             .unwrap();
+        if typ == "hyperlink" {
+            let id = r.attribute("Id").context("hyperlink relationship ID")?;
+            let kind = if external { "externalHyperlink" } else { "hyperlink" };
+            let target = r.attribute("Target").unwrap_or_default();
+            ensure!(map.insert(id.to_owned(), (kind.into(), target.into())).is_none(), "duplicate relationship");
+            continue;
+        }
         if !matches!(
             typ,
             "slide"
@@ -129,7 +137,7 @@ fn paragraphs(n: Node) -> String {
         .join("\n")
 }
 
-fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
+fn shapes(parent: Node, depth: u32, nav: &mut crate::navigation::Part<'_>) -> Result<Vec<Value>> {
     ensure!(depth < 40, "group nesting");
     let mut out = Vec::new();
     for node in parent.children().filter(|n| n.is_element()) {
@@ -145,6 +153,9 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
             .find(|n| n.is_element() && n.tag_name().name().starts_with("nv"))
             .and_then(|n| child(n, "cNvPr"));
         let mut s = json!({"kind":kind,"name":info.and_then(|n|n.attribute("name")),"id":info.and_then(|n|n.attribute("id"))});
+        if let Some(n) = info {
+            nav.drawing(n, &mut s);
+        }
         if let Some(ph) = node
             .children()
             .find(|n| n.is_element() && n.tag_name().name().starts_with("nv"))
@@ -197,10 +208,10 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
         }
         if let Some(body) = child(node, "txBody") {
             s["text"] = json!(paragraphs(body));
-            s["rich_text"] = super::xmltext::body(body);
+            s["rich_text"] = super::xmltext::body(body, nav);
         }
         if kind == "grpSp" {
-            s["children"] = Value::Array(shapes(node, depth + 1)?);
+            s["children"] = Value::Array(shapes(node, depth + 1, nav)?);
         }
         if kind == "graphicFrame" {
             if let Some(chart) = node.descendants().find(|n| is(*n, "chart")) {
@@ -223,7 +234,7 @@ fn shapes(parent: Node, depth: u32) -> Result<Vec<Value>> {
                         .filter(|n| is(*n, "tc"))
                         .map(|c| {
                             child(c, "txBody")
-                                .map(super::xmltext::body)
+                                .map(|body|super::xmltext::body(body, nav))
                                 .unwrap_or(Value::Null)
                         })
                         .collect();
@@ -259,6 +270,8 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
     let mut parts = std::collections::BTreeMap::new();
     let mut ids = HashSet::new();
     let mut targets = HashSet::new();
+    let mut order = Vec::new();
+    let mut navigation = crate::navigation::Navigation::new();
     if let Some(list) = child(root, "sldIdLst") {
         for entry in list.children().filter(|n| is(*n, "sldId")) {
             let id = entry
@@ -275,6 +288,10 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                 kind == "slide" && ids.insert(id) && targets.insert(path),
                 "invalid slide link"
             );
+            navigation.register(path, id, order.len() + 1);
+            order.push((id,path));
+        }
+        for (id,path) in order {
             let raw = xml(zip, path, &mut budget)?;
             let slide = Document::parse(&raw)?;
             let top = slide.root_element();
@@ -300,13 +317,14 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                             bail!("multiple notes bodies");
                         }
                         notes = child(sp, "txBody").map(paragraphs);
-                        notes_rich = child(sp, "txBody").map(super::xmltext::body);
+                        let note_refs = links(zip, target, &mut budget)?;
+                        notes_rich = child(sp, "txBody").map(|body|super::xmltext::body(body, &mut navigation.part(&note_refs)));
                     }
                 }
             }
-            let mut page_shapes = shapes(tree, 0)?;
+            let mut page_shapes = shapes(tree, 0, &mut navigation.part(&refs))?;
             super::charts::slide(zip, &mut budget, &refs, &mut page_shapes, &mut parts)?;
-            let layout = layers.resolve(zip, &refs, &mut page_shapes, &mut budget)?;
+            let layout = layers.resolve(zip, &refs, &mut page_shapes, &mut budget, &mut navigation)?;
             super::ppt::geometry::xml_shapes(&mut page_shapes);
             pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
                 "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));

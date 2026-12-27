@@ -248,6 +248,7 @@ pub(super) fn styles(
 }
 
 pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -> Result<()> {
+    crate::sheet::printing::xml(root, sheet);
     let Some(data) = child(root, "sheetData") else {
         return Ok(());
     };

@@ -1,6 +1,8 @@
 //! MS-PPT current revision. Never scan arbitrary byte sequences for text.
 #[path = "geometry.rs"]
 pub(crate) mod geometry;
+#[path = "ppt_links.rs"]
+mod links;
 #[path = "rich.rs"]
 mod rich;
 #[path = "timing.rs"]
@@ -109,10 +111,10 @@ fn text(r: Record) -> Result<String> {
     )?)
 }
 
-#[derive(Default)]
-struct Drawing {
+struct Drawing<'a> {
     texts: Vec<String>,
     shapes: Vec<Value>,
+    links: &'a mut links::Catalog,
 }
 
 // MS-ODRAW OfficeArtBStoreContainer. Keep one entry for every slot, even
@@ -218,7 +220,7 @@ fn properties(record: Record, shape: &mut Value, slots: &[Option<usize>]) -> Res
 fn drawing(
     d: &[u8],
     depth: usize,
-    out: &mut Drawing,
+    out: &mut Drawing<'_>,
     slots: &[Option<usize>],
     parent: Option<geometry::Group>,
     is_group: bool,
@@ -233,6 +235,13 @@ fn drawing(
         let b = r.data;
         match r.tag {
             4000 | 4008 => out.texts.push(text(r)?),
+            // Text actions are processed together with the following range.
+            4082 => (),
+            0xf011 => {
+                if let Some(ref mut s) = shape {
+                    out.links.shape(s, b)?;
+                }
+            }
             0xf009 if b.len() >= 16 => bounds = Some(geometry::bounds(b)?),
             0xf00a => {
                 ensure!(out.shapes.len() < 200_000, "shape limit");
@@ -278,11 +287,15 @@ fn drawing(
                     if let Some(ref mut s) = shape {
                         s["drawing_range"] = json!([start, out.texts.len()]);
                         let mut blocks = Vec::new();
-                        for inner in records(b) {
+                        let mut inner_records = records(b).peekable();
+                        while let Some(inner) = inner_records.next() {
                             let a = inner?;
                             rich::consume(&mut blocks, a)?;
                             if a.tag == 3998 {
                                 s["outline_index"] = json!(word(a.data, 0)?);
+                            } else if a.tag == 4082 {
+                                let next = inner_records.peek().and_then(|r| r.as_ref().ok()).copied();
+                                out.links.text(&mut blocks, a, next)?;
                             }
                         }
                         if !blocks.is_empty() {
@@ -315,6 +328,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
     };
     let document = expect(data, offset(&root)?, 1000)?;
     let slots = image_slots(document, pictures)?;
+    let mut links = links::Catalog::read(document)?;
     let mut size = None;
     let mut fonts = json!({});
     let mut groups: [Vec<Value>; 3] = Default::default();
@@ -334,7 +348,8 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
             continue;
         }
         let pages = &mut groups[group];
-        for entry in records(r.data) {
+        let mut entries = records(r.data).peekable();
+        while let Some(entry) = entries.next() {
             let e = entry?;
             if e.tag == 1011 {
                 let id = word(e.data, 12)?;
@@ -352,7 +367,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                     "invalid page type"
                 );
                 budget = budget.checked_sub(slide.data.len()).context("page limit")?;
-                let mut d = Drawing::default();
+                let mut d = Drawing { texts: vec![], shapes: vec![], links: &mut links };
                 drawing(slide.data, 0, &mut d, &slots, None, false)?;
                 let mut page = json!({"id":id,"outline":[],"outline_blocks":[],"drawing":d.texts,"shapes":d.shapes});
                 if group == 0 {
@@ -386,6 +401,10 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                     "missing page atom"
                 );
                 pages.push(page);
+            } else if e.tag == 4082 {
+                let page = pages.last_mut().context("unowned outline action")?;
+                let next = entries.peek().and_then(|r| r.as_ref().ok()).copied();
+                links.text(page["outline_blocks"].as_array_mut().unwrap(), e, next)?;
             } else if matches!(e.tag, 3999 | 4000 | 4008 | 4001) {
                 let page = pages.last_mut().context("unowned outline text")?;
                 rich::consume(page["outline_blocks"].as_array_mut().unwrap(), e)?;
@@ -415,6 +434,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
         if id != 0 {
             let mut n = by_id.remove(&id).context("missing notes")?;
             ensure!(n["owner"] == slide["id"], "wrong notes owner");
+            links::notes(slide, &mut n);
             for key in ["outline", "drawing"] {
                 content.append(n[key].as_array_mut().unwrap());
             }
@@ -435,7 +455,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
         }
     }
     Ok(
-        json!({"format":"PPT","fonts":fonts,"picture_references":references,"unresolved_pictures":unresolved,"slides":slides,"masters":masters,"size_master_units":size.context("missing size")?}),
+        json!({"format":"PPT","fonts":fonts,"hyperlinks":links.targets,"hyperlink_warnings":links.warnings,"picture_references":references,"unresolved_pictures":unresolved,"slides":slides,"masters":masters,"size_master_units":size.context("missing size")?}),
     )
 }
 
