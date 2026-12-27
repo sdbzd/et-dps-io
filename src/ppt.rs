@@ -1,6 +1,8 @@
 //! MS-PPT current revision. Never scan arbitrary byte sequences for text.
 #[path = "timing.rs"]
 mod timing;
+#[path="geometry.rs"]
+mod geometry;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -211,14 +213,18 @@ fn properties(record: Record, shape: &mut Value, slots: &[Option<usize>]) -> Res
 }
 
 // Preserve both native anchor variants. Child positions are in group coordinates.
-fn drawing(d: &[u8], depth: usize, out: &mut Drawing, slots: &[Option<usize>]) -> Result<()> {
+fn drawing(d: &[u8], depth: usize, out: &mut Drawing, slots: &[Option<usize>], parent: Option<geometry::Group>, is_group:bool) -> Result<()> {
     ensure!(depth <= 40, "record nesting limit");
     let mut shape = None;
+    let mut bounds=None;
+    let mut active=parent;
+    let mut first=true;
     for r in records(d) {
         let r = r?;
         let b = r.data;
         match r.tag {
             4000 | 4008 => out.texts.push(text(r)?),
+            0xf009 if b.len()>=16 =>bounds=Some(geometry::bounds(b)?),
             0xf00a => {
                 ensure!(out.shapes.len() < 200_000, "shape limit");
                 shape = Some(json!({"id":word(b,0)?,"type":r.flags>>4,"flags":word(b,4)?}));
@@ -251,7 +257,14 @@ fn drawing(d: &[u8], depth: usize, out: &mut Drawing, slots: &[Option<usize>]) -
             }
             _ if r.flags & 15 == 15 || r.tag == 0xf00d => {
                 let start = out.texts.len();
-                drawing(b, depth + 1, out, slots)?;
+                let before=out.shapes.len();
+                drawing(b,depth+1,out,slots,active,r.tag==0xf003)?;
+                if is_group && first && r.tag==0xf004 {
+                    first=false;
+                    if let Some(g)=out.shapes.get_mut(before..).and_then(|s|s.last_mut()){
+                        active=geometry::place(g,parent);
+                    }
+                }
                 if r.tag == 0xf00d {
                     if let Some(ref mut s) = shape {
                         s["drawing_range"] = json!([start, out.texts.len()]);
@@ -267,7 +280,12 @@ fn drawing(d: &[u8], depth: usize, out: &mut Drawing, slots: &[Option<usize>]) -
             _ => (),
         }
     }
-    if let Some(s) = shape {
+    if let Some(mut s) = shape {
+        if let Some(rect)=bounds{
+            s["group_bounds"]=json!(rect);
+        }else{
+            geometry::place(&mut s,parent);
+        }
         out.shapes.push(s);
     }
     Ok(())
@@ -317,7 +335,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                 );
                 budget = budget.checked_sub(slide.data.len()).context("page limit")?;
                 let mut d = Drawing::default();
-                drawing(slide.data, 0, &mut d, &slots)?;
+                drawing(slide.data, 0, &mut d, &slots,None,false)?;
                 let mut page = json!({"id":id,"outline":[],"drawing":d.texts,"shapes":d.shapes});
                 if group == 0 {
                     page["hidden"] = json!(false);

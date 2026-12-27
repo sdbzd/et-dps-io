@@ -172,3 +172,82 @@ class Features(unittest.TestCase):
             self.assertEqual(child["duration"],"500")
             self.assertEqual(child["conditions"][0]["delay"],"300")
             self.assertEqual(child["filter"],"fade")
+
+    def test_group_coordinates(self):
+        pages=self.read("case30.dps")["slides"]
+        children=[s for p in pages for s in p["shapes"] if "child_anchor" in s]
+        self.assertEqual(len(children),64)
+        for s in children:
+            self.assertIn("group_id",s)
+            self.assertEqual(len(s["page_corners"]),4)
+        shapes={s["id"]:s for p in pages for s in p["shapes"]}
+        self.assertEqual(shapes[5126]["group_id"],5125)
+        for actual,expected in zip(shapes[5126]["page_box"],[731,2814,303,302]):
+            self.assertAlmostEqual(actual,expected,places=5)
+        self.assertEqual(shapes[23556]["group_id"],23553)
+        self.assertTrue(any(s["group_id"]==23556 for s in children))
+
+    def test_table_coordinates(self):
+        shapes=self.read("table_test.ppt")["slides"][0]["shapes"]
+        index={s["id"]:s for s in shapes}
+        self.assertEqual(index[2050]["group_bounds"],[1148,764,6268,2593])
+        self.assertEqual(index[2051]["page_box"],[1148,764,1000,234])
+        self.assertEqual(index[2052]["page_box"],[2148,764,2413,234])
+        self.assertEqual(sum(s.get("group_id")==2050 for s in shapes),29)
+
+    def binary_pivot(self,name):
+        doc=self.read(name)
+        view,=[t for s in doc["sheets"] for t in s["pivot_tables"]]
+        cache,=doc["pivot_caches"].values()
+        self.assertNotIn("partial",cache,cache.get("reason"))
+        self.assertEqual(view["field_count"],len(view["fields"]))
+        self.assertEqual(cache["record_count"],len(cache["records"]))
+        return view,cache
+
+    def test_binary_axes(self):
+        v,c=self.binary_pivot("pivottable_rowcolpage_field_filter.xls")
+        self.assertEqual(v["name"],"PivotTable1")
+        self.assertEqual(v["range"],"A4:B6")
+        self.assertEqual(v["source"]["sheet"],"Sheet1")
+        self.assertEqual(v["source"]["range"],"C1:I4")
+        self.assertEqual([v[axis][0]["field"] for axis in ("rows","columns","filters","values")],[0,4,5,1])
+        self.assertEqual(v["values"][0]["aggregate"],"sum")
+        self.assertEqual(v["fields"][4]["hidden_items"],[2])
+        self.assertEqual(v["fields"][5]["hidden_items"],[1])
+        self.assertEqual(c["fields"][1]["name"],"Amount")
+        self.assertEqual(c["records"][0][2]["value"],"United States")
+        self.assertEqual(c["records"][1][3]["value"],"2016-01-07T00:00:00")
+        self.assertEqual(c["records"][2][0]["shared_index"],2)
+
+    def test_only_referenced_binary_cache(self):
+        v,c=self.binary_pivot("pivottable_bool_field_filter.xls")
+        self.assertEqual(v["cache_id"],0)
+        self.assertEqual(v["cache_part"],"/_SX_DB_CUR/0003")
+        self.assertEqual([x["value"] for x in c["fields"][3]["items"]],[True,False])
+        self.assertEqual([r[3]["shared_index"] for r in c["records"]],[0,1,1])
+
+    def test_binary_cache_selection(self):
+        doc=self.read("pivot_row_header.xls")
+        self.assertEqual(sorted(doc["pivot_caches"]),["/_SX_DB_CUR/0001","/_SX_DB_CUR/0003"])
+        tables=[v for s in doc["sheets"] for v in s["pivot_tables"]]
+        self.assertEqual(len(tables),2)
+        for view in tables:
+            cache=doc["pivot_caches"][view["cache_part"]]
+            self.assertNotIn("partial",cache,cache.get("reason"))
+            self.assertEqual(cache["fields"][view["values"][0]["field"]]["name"],"Amount")
+
+    def test_grouped_cache(self):
+        v,c=self.binary_pivot("pivottable_number_grouping.xls")
+        self.assertEqual(v["rows"][0]["field"],2)
+        self.assertEqual(c["fields"][2]["group_map"],[2,0,1,2])
+        self.assertEqual(len(c["records"]),14)
+        self.assertEqual(len(c["records"][0]),2)
+
+    def test_binary_missing_and_date_items(self):
+        _,c=self.binary_pivot("pivottable_empty_item.xls")
+        self.assertIn({"type":"m"},c["fields"][0]["items"])
+        _,c=self.binary_pivot("pivottable_date_field_filter.xls")
+        self.assertTrue(any(i["type"]=="d" for f in c["fields"] for i in f["items"]))
+        v,c=self.binary_pivot("pivot-getpivotdata.xls")
+        self.assertEqual(v["source"]["sheet"],"Data")
+        self.assertEqual(len(c["records"]),4)
