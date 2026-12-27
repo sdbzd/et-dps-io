@@ -1,6 +1,8 @@
 """Generate new fixtures via WPS COM and check a small set of invariants."""
 import argparse
 import json
+import os
+import subprocess
 import tempfile
 from pathlib import Path
 from test_read import fixtures
@@ -50,24 +52,51 @@ def generate(root, ext, override):
 def check(doc, ext):
     if ext == "et":
         a,b = doc["sheets"]
-        val = lambda addr: a["cells"][addr]["value"]
+        def val(addr):
+            return a["cells"][addr].get("value")
+        d1=a["cells"]["D1"]
         return {"names":[a["name"],b["name"]] == ["销售","隐藏"],
                 "hidden":b["state"] == "hidden", "merge":a["merges"] == ["A2:C2"],
                 "text":val("A1") == "华东" and val("A2") == "合计",
                 "numbers":val("B1") == 12 and val("C1") == 3,
-                "boolean":val("E1") is True, "formula_or_cache":val("D1") in ("=B1*C1",36)}
+                "boolean":val("E1") is True, "formula_or_cache":d1.get("formula")=="=B1*C1" or val("D1") in ("=B1*C1",36)}
     a,b = doc["slides"]
     def texts(page):
         if "outline" in page:
             return page["outline"] + page["drawing"]
         return [s.get("text") for s in page["shapes"]]
-    return {"first":"第一页" in texts(a), "second":"摘要" in texts(b)}
+    return {"first":"第一页" in texts(a), "second":"摘要" in texts(b),
+            "notes":"演讲备注" in (b.get("notes") or [])}
+
+
+def verify(path,ext,exe):
+    # Keep the two results separate so a baseline failure never masks a CLI failure.
+    def run_cli():
+        result=subprocess.run([str(Path(exe).resolve()),str(path)],capture_output=True,timeout=45)
+        if result.returncode:
+            raise ValueError(result.stdout[:300].decode("utf8","replace"))
+        return json.loads(result.stdout)
+
+    readers={"python":lambda:read(path)}
+    if exe:
+        readers["rust"]=run_cli
+    report={}
+    for key,reader in readers.items():
+        try:
+            doc=reader()
+            checks=check(doc,ext)
+            report[key]=dict(container=doc["format"],checks=checks,passed=all(checks.values()))
+        except Exception as ex:
+            report[key]=dict(passed=False,error=repr(ex))
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser()
     for ext in ("et","dps"):
         parser.add_argument(f"--{ext}-id", type=int)
+    parser.add_argument("--exe",default=os.getenv("NATIVE_EXE"),
+                        help="also test the Rust reader against each WPS-generated file")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="wps-",dir=".")).resolve()
     fixtures(root)
@@ -77,10 +106,9 @@ def main():
         try:
             path, fmt, version = generate(root, ext, getattr(args, ext+"_id"))
             result.update(format_id=fmt, wps=version, header=path.read_bytes()[:16].hex())
-            doc = read(path)
-            checks = check(doc, ext)
-            result.update(container=doc["format"], checks=checks)
-            result["pass"] = all(checks.values())
+            readers=verify(path,ext,args.exe)
+            result.update(readers=readers,rust_tested=bool(args.exe))
+            result["pass"] = all(r["passed"] for r in readers.values())
         except Exception as ex:
             result["error"] = repr(ex)
     text = json.dumps(report, ensure_ascii=False, indent=2)

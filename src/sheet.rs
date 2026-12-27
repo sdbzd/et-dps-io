@@ -1,4 +1,4 @@
-#[path="rules.rs"]
+#[path = "rules.rs"]
 mod rules;
 use anyhow::{ensure, Context, Result};
 use calamine::{Data, Dimensions, Range, Reader, SheetVisible, Xls, Xlsx};
@@ -59,7 +59,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
-    rules:rules::Rules,
+    rules: rules::Rules,
     formulas: FormulaInfo,
     styles: BTreeMap<String, u16>,
     rows: Vec<Value>,
@@ -205,7 +205,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
                 let tab = result.tabs.entry(id).or_default();
                 tab.layout(tag, b)?;
                 tab.formulas.parse(tag, b)?;
-                tab.rules.read(tag,b)?;
+                tab.rules.read(tag, b)?;
             } else {
                 result.sources.global(tag, b)?;
                 result.global(tag, b)?;

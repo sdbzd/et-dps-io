@@ -28,10 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - if: runner.os == 'Linux'
-        run: |
-          cargo fmt
-          python -c "import glob,zlib,base64; [print('FMT='+p+':'+base64.b64encode(zlib.compress(open(p,'rb').read())).decode()) for p in glob.glob('src/*.rs')]"
+      - run: cargo fmt --check
       - uses: actions/cache@v5
         with:
           path: |
