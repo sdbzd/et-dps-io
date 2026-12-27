@@ -398,7 +398,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                         page["transition"] = transition;
                     }
                     if a.tag == 5000 && group == 0 {
-                        slide_comments::binary(a.data,&mut page,&mut comments_left)?;
+                        slide_comments::binary(a.data, &mut page, &mut comments_left)?;
                         let timeline = timing::timeline(a.data, &page)?;
                         page["timeline"] = timeline;
                     }

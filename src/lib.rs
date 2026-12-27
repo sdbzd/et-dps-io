@@ -118,7 +118,11 @@ struct Export<'a> {
 impl<'a> Export<'a> {
     fn start(root: &'a Path) -> Result<Self> {
         fs::create_dir(root).context("supply a new output directory")?;
-        Ok(Self { root, created: Vec::new(), complete: false })
+        Ok(Self {
+            root,
+            created: Vec::new(),
+            complete: false,
+        })
     }
 
     fn create(&mut self, name: &str) -> Result<File> {
@@ -230,8 +234,15 @@ mod tests {
         let marker = root.join("manifest.json");
         {
             let mut output = Export::start(&root).unwrap();
-            output.create("image-0001.png").unwrap().write_all(b"part").unwrap();
-            File::create_new(&marker).unwrap().write_all(b"keep").unwrap();
+            output
+                .create("image-0001.png")
+                .unwrap()
+                .write_all(b"part")
+                .unwrap();
+            File::create_new(&marker)
+                .unwrap()
+                .write_all(b"keep")
+                .unwrap();
             assert!(output.create("manifest.json").is_err());
         }
         assert!(!root.join("image-0001.png").exists());

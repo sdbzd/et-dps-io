@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,6 +75,26 @@ def smoke(dist, version):
         print("Portable smoke passed: 8 formats, Unicode paths, 2 bad inputs, 122 images, no overwrite")
 
 
+def imports(source):
+    # Check the final PE, not just the linker flags. GitHub runners have
+    # the Visual C++ redistributable installed, unlike a clean desktop.
+    finder = (Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio" /
+              "Installer" / "vswhere.exe")
+    lines = subprocess.check_output([
+        finder, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-find", "VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe", "-utf8"
+    ]).decode("utf-8-sig").splitlines()
+    require(lines, "Visual Studio dumpbin was not found")
+    report = subprocess.check_output([lines[0], "/nologo", "/dependents", source])
+    names = sorted({s.lower() for s in re.findall(r"(?im)^\s*([a-z0-9_.-]+\.dll)\s*$",
+                                                     report.decode("ascii", "replace"))})
+    require("kernel32.dll" in names, "unrecognized PE imports")
+    require(not any(s.startswith(("vcruntime", "msvcp", "concrt", "api-ms-win-crt-")) for s in names),
+            ("dynamic Visual C++ runtime dependency", names))
+    print("Windows imports:", ", ".join(names))
+    return names
+
+
 def main():
     require(os.name == "nt", "Windows package requires a Windows host")
     os.chdir(ROOT)
@@ -88,7 +109,7 @@ def main():
         shutil.copyfile(file, dist / file.name)
     notices(dist / "THIRD-PARTY.txt")
     require(digest(source) == digest(dist / EXE), "tested executable changed")
-    info = {"version": version, "target": TARGET, "commit": os.environ["GITHUB_SHA"],
+    info = {"version": version, "target": TARGET, "imports": imports(source), "commit": os.environ["GITHUB_SHA"],
             "run_id": os.environ["GITHUB_RUN_ID"], "sha256": digest(source),
             "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip()}
     (dist / "BUILD.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")

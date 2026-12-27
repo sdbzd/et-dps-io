@@ -82,11 +82,15 @@ pub(super) fn links(
         let Some((namespace, typ)) = r.attribute("Type").and_then(|t| t.rsplit_once('/')) else {
             continue;
         };
-        let typ=match (namespace,typ) {
-            ("http://schemas.microsoft.com/office/2018/10/relationships","comments")=>"modernComments",
-            ("http://schemas.microsoft.com/office/2018/10/relationships","authors")=>"modernAuthors",
-            (REL | STRICT_REL, kind) if !matches!(kind,"modernComments"|"modernAuthors")=>kind,
-            _=>continue,
+        let typ = match (namespace, typ) {
+            ("http://schemas.microsoft.com/office/2018/10/relationships", "comments") => {
+                "modernComments"
+            }
+            ("http://schemas.microsoft.com/office/2018/10/relationships", "authors") => {
+                "modernAuthors"
+            }
+            (REL | STRICT_REL, kind) if !matches!(kind, "modernComments" | "modernAuthors") => kind,
+            _ => continue,
         };
         let external = match r.attribute("TargetMode") {
             Some("External") if typ == "hyperlink" => true,
@@ -356,7 +360,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
             super::ppt::geometry::xml_shapes(&mut page_shapes);
             let mut page = json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
                 "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))});
-            comments.slide(zip,top,&refs,&mut page);
+            comments.slide(zip, top, &refs, &mut page);
             pages.push(page);
         }
     }
