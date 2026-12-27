@@ -47,6 +47,19 @@ fn resolve(source: &str, target: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+// Extension attributes may share the local name "id". Accept only the
+// transitional and strict Office relationship namespaces.
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
+fn rel_attr<'a>(n: Node<'a,'_>, key: &str) -> Option<&'a str> {
+    n.attribute((REL,key)).or_else(||n.attribute((STRICT_REL,key))).filter(|s| !s.is_empty())
+}
+
+pub(super) fn relationship_id<'a>(n: Node<'a,'_>) -> Option<&'a str> {
+    rel_attr(n,"id")
+}
+
 pub(super) fn links(
     zip: &mut Zip,
     source: &str,
@@ -64,20 +77,17 @@ pub(super) fn links(
         .children()
         .filter(|r| r.is_element())
     {
-        let external = r.attribute("TargetMode") == Some("External");
-        if external
-            && !r
-                .attribute("Type")
-                .is_some_and(|t| t.ends_with("/hyperlink"))
-        {
+        let Some((namespace, typ)) = r.attribute("Type").and_then(|t|t.rsplit_once('/')) else {
+            continue;
+        };
+        if !matches!(namespace, REL | STRICT_REL) {
             continue;
         }
-        let typ = r
-            .attribute("Type")
-            .context("relationship type")?
-            .rsplit('/')
-            .next()
-            .unwrap();
+        let external = match r.attribute("TargetMode") {
+            Some("External") if typ == "hyperlink" => true,
+            None | Some("Internal") => false,
+            _ => continue,
+        };
         if typ == "hyperlink" {
             let id = r.attribute("Id").context("hyperlink relationship ID")?;
             let kind = if external {
@@ -227,10 +237,7 @@ fn shapes(parent: Node, depth: u32, nav: &mut crate::navigation::Part<'_>) -> Re
         }
         if kind == "graphicFrame" {
             if let Some(chart) = node.descendants().find(|n| is(*n, "chart")) {
-                s["chart_id"] = json!(chart
-                    .attributes()
-                    .find(|a| a.name() == "id" && a.namespace().is_some())
-                    .map(|a| a.value()));
+                s["chart_id"] = json!(relationship_id(chart));
             }
             if let Some(table) = node.descendants().find(|n| is(*n, "tbl")) {
                 let mut rows = vec![];
@@ -258,10 +265,7 @@ fn shapes(parent: Node, depth: u32, nav: &mut crate::navigation::Part<'_>) -> Re
             }
         }
         if kind == "pic" {
-            s["embed"] = json!(node.descendants().find(|n| is(*n, "blip")).and_then(|n| n
-                .attributes()
-                .find(|a| a.name() == "embed")
-                .map(|a| a.value())));
+            s["embed"] = json!(node.descendants().find(|n| is(*n, "blip")).and_then(|n| rel_attr(n,"embed")));
         }
         out.push(s);
     }
@@ -290,11 +294,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                 .attribute("id")
                 .context("missing slide id")?
                 .parse::<u32>()?;
-            let rid = entry
-                .attributes()
-                .find(|a| a.name() == "id" && a.namespace().is_some())
-                .context("missing slide relationship")?
-                .value();
+            let rid = relationship_id(entry).context("missing slide relationship")?;
             let (kind, path) = relationships.get(rid).context("unresolved slide")?;
             ensure!(
                 kind == "slide" && ids.insert(id) && targets.insert(path),

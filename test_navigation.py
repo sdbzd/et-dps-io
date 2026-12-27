@@ -89,7 +89,8 @@ class Navigation(unittest.TestCase):
                     elif part == "ppt/slides/slide1.xml":
                         root = ET.fromstring(data)
                         info = root.find(".//{*}sp/{*}nvSpPr/{*}cNvPr")
-                        ET.SubElement(info, f"{{{DRAW}}}hlinkHover", tooltip="向后",
+                        old = info.find("{*}hlinkClick").get(f"{{{REL}}}id")
+                        ET.SubElement(info, f"{{{DRAW}}}hlinkHover", {f"{{{REL}}}id": old}, tooltip="向后",
                                       action="ppaction://hlinkshowjump?jump=nextslide")
                         style = root.find(".//{*}rPr/{*}hlinkClick/..")
                         ET.SubElement(style, f"{{{DRAW}}}hlinkMouseOver", {f"{{{REL}}}id": "missing"})
@@ -103,6 +104,10 @@ class Navigation(unittest.TestCase):
         self.assertEqual(click["target"], "ppt/slides/slide2.xml")
         self.assertEqual((hover["trigger"], hover["tooltip"], hover["jump"]),
                          ("hover", "向后", "nextslide"))
+        self.assertEqual(hover["kind"], "action")
+        self.assertEqual(hover["relationship"], click["relationship"])
+        self.assertNotIn("slide_id", hover)
+        self.assertNotIn("target", hover)
         runs = box["rich_text"]["paragraphs"][0]["runs"]
         self.assertNotIn("hyperlinks", runs[0])
         self.assertEqual((runs[1]["start"], runs[1]["end"]), (2, 4))
@@ -114,3 +119,49 @@ class Navigation(unittest.TestCase):
                              (source["notes_rich_text"], "notes")]:
             link, = body["paragraphs"][0]["runs"][0]["hyperlinks"]
             self.assertEqual(link["target"], "https://example.invalid/" + suffix)
+
+    def test_drawing_link_without_chart(self):
+        # Both the sheet and the drawing use rId1. Only the drawing's
+        # relationship should be used to resolve the button.
+        with TemporaryDirectory() as tmp:
+            original = Path(tmp) / "base.xlsx"
+            path = Path(tmp) / "button.xlsx"
+            wb = Workbook()
+            wb.active["A1"] = "正文"
+            wb.save(original)
+            package = "http://schemas.openxmlformats.org/package/2006/relationships"
+            drawing = f"""<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                xmlns:a="{DRAW}" xmlns:r="{REL}">
+                <xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="90000" cy="70000"/>
+                <xdr:sp><xdr:nvSpPr>
+                <xdr:cNvPr id="9" name="资料">
+                    <a:hlinkClick r:id="rId1" tooltip="详情"/>
+                </xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr>
+                <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
+                </xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"""
+            with ZipFile(original) as src, ZipFile(path, "w") as out:
+                for part in src.namelist():
+                    data = src.read(part)
+                    if part == "xl/worksheets/sheet1.xml":
+                        drawing_ref = f'<drawing xmlns:r="{REL}" r:id="rId1"/></worksheet>'
+                        data = data.replace(b"</worksheet>", drawing_ref.encode())
+                    elif part == "[Content_Types].xml":
+                        tag = (b'<Override PartName="/xl/drawings/drawing1.xml" '
+                               b'ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>')
+                        data = data.replace(b"</Types>", tag)
+                    out.writestr(part, data)
+                out.writestr("xl/worksheets/_rels/sheet1.xml.rels",
+                             f'<Relationships xmlns="{package}"><Relationship Id="rId1" '
+                             f'Type="{REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>')
+                out.writestr("xl/drawings/drawing1.xml", drawing)
+                out.writestr("xl/drawings/_rels/drawing1.xml.rels",
+                             f'<Relationships xmlns="{package}"><Relationship Id="rId1" '
+                             f'Type="{REL}/hyperlink" TargetMode="External" '
+                             'Target="https://example.invalid/button"/></Relationships>')
+            sheet, = self.read(path)["sheets"]
+        self.assertEqual(sheet["hyperlinks"], [])
+        self.assertEqual(sheet["cells"]["A1"]["value"], "正文")
+        obj, = sheet["drawing_hyperlinks"]
+        self.assertEqual((obj["shape_id"], obj["name"]), ("9", "资料"))
+        link, = obj["hyperlinks"]
+        self.assertEqual((link["target"], link["tooltip"]), ("https://example.invalid/button", "详情"))

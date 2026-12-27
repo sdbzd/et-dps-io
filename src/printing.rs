@@ -165,20 +165,79 @@ impl Settings {
     }
 }
 
-// Only bind a print definition to its own worksheet. Complex expressions
-// are marked unresolved instead of guessing from the first matching range.
-fn area_formula(src:&Sources, id:usize, tokens:&[u8])->Option<String> {
-    let name=src.names.get(id)?;
-    let area=src.area(tokens)?;
-    if area["sheet"].as_str()? != name {
+// Accept only complete unions of absolute, local BIFF8 references. The
+// serialized operand order is also the print order. A union consumes two
+// stack values but does not need to copy either list of ranges.
+fn collect_ranges(mut data: &[u8], depth: u8, ranges: &mut Vec<String>, convert: &impl Fn(&[u8]) -> Option<String>) -> Option<()> {
+    if depth > 16 {
         return None;
     }
-    let mut parts=vec![];
-    for cell in area["range"].as_str()?.split(':') {
-        let n=cell.find(|c:char|c.is_ascii_digit())?;
-        parts.push(format!("${}${}",&cell[..n],&cell[n..]));
+    let mut stack = 0usize;
+    while let Some(&op) = data.first() {
+        match op {
+            0x3a | 0x5a | 0x7a | 0x3b | 0x5b | 0x7b => {
+                let size = if op & 1 == 0 { 7 } else { 11 };
+                ranges.push(convert(data.get(..size)?)?);
+                data = &data[size..];
+                stack += 1;
+            }
+            // PtgMemFunc and PtgMemArea declare an exact subexpression size.
+            0x29 | 0x49 | 0x69 | 0x26 | 0x46 | 0x66 => {
+                let start = if op & 1 != 0 { 3 } else { 7 };
+                let end = start + u16at(data.get(start-2..start)?) as usize;
+                collect_ranges(data.get(start..end)?,depth+1,ranges,convert)?;
+                data = &data[end..];
+                stack += 1;
+            }
+            0x10 if stack >= 2 => {
+                stack -= 1;
+                data = &data[1..];
+            }
+            0x15 if stack > 0 => data = &data[1..],
+            _ => return None,
+        }
     }
-    Some(format!("'{}'!{}",name.replace('\'',"''"),parts.join(":")))
+    (stack == 1).then_some(())
+}
+
+fn area_formula(src: &Sources, id: usize, tokens: &[u8], titles: bool) -> Option<String> {
+    let sheet = src.names.get(id)?.replace('\'', "''");
+    let mut ranges = vec![];
+    collect_ranges(tokens, 0, &mut ranges, &|t| {
+        let area = src.area(t)?;
+        if usize::from(src.xti.get(u16at(&t[1..]) as usize)?.1) != id {
+            return None;
+        }
+        // BIFF8 expresses repeated rows/columns by covering the other axis
+        // in full. Preserve ordinary print areas as cell addresses.
+        let range = if titles {
+            if t.len() != 11 { return None; }
+            let (r1,r2) = (u16at(&t[3..]), u16at(&t[5..]));
+            let (c1,c2) = (u16at(&t[7..]), u16at(&t[9..]));
+            match (r1,r2,c1,c2) {
+                (0,65535,0,255) => return None,
+                (_,_,0,255) => format!("${}:${}",u32::from(r1)+1,u32::from(r2)+1),
+                (0,65535,_,_) => {
+                    let col = |c: u16| {
+                        let mut name = super::addr((0, u32::from(c)));
+                        name.pop();
+                        name
+                    };
+                    format!("${}:${}",col(c1),col(c2))
+                }
+                _ => return None,
+            }
+        } else {
+            let mut parts = vec![];
+            for cell in area["range"].as_str()?.split(':') {
+                let n = cell.find(|c:char|c.is_ascii_digit())?;
+                parts.push(format!("${}${}",&cell[..n],&cell[n..]));
+            }
+            parts.join(":")
+        };
+        Some(format!("'{sheet}'!{range}"))
+    })?;
+    Some(ranges.join(","))
 }
 
 pub(super) fn name(b:&[u8], book:&mut Biff) {
@@ -198,7 +257,7 @@ pub(super) fn name(b:&[u8], book:&mut Biff) {
     let start=15+b[3] as usize * (1+(b[14]&1) as usize);
     let n=u16at(&b[4..]) as usize;
     let p=&mut book.tabs.entry(id).or_default().printing.data;
-    if let Some(formula)=b.get(start..start+n).and_then(|t|area_formula(&book.sources,id,t)) {
+    if let Some(formula)=b.get(start..start+n).and_then(|t|area_formula(&book.sources,id,t,key=="titles_formula")) {
         p[key]=json!(formula);
     } else {
         warn(p,key);
@@ -310,6 +369,47 @@ pub(crate) fn xml(root:Node, sheet:&mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sources() -> Sources {
+        Sources {
+            names: vec!["A'B".into(), "Other".into()],
+            books: vec![true,false],
+            xti: vec![(0,0,0),(0,1,1),(1,0,0)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn repeat_columns_and_rows() {
+        let src = sources();
+        let cols = [0x3b,0,0,0,0,255,255,25,0,26,0];
+        let rows = [0x3b,0,0,1,0,3,0,0,0,255,0];
+        let mut t = vec![0x29,23,0];
+        t.extend(cols);
+        t.extend(rows);
+        t.extend([0x10,0x15]);
+        assert_eq!(area_formula(&src,0,&t,true).unwrap(),"'A''B'!$Z:$AA,'A''B'!$2:$4");
+        t[1] -= 1;
+        assert!(area_formula(&src,0,&t,true).is_none());
+    }
+
+    #[test]
+    fn multi_area_union_is_all_or_nothing() {
+        let src = sources();
+        let mut t = vec![0x26,0,0,0,0,19,0, 0x3b,0,0,0,0,4,0,0,0,2,0, 0x3a,0,0,7,0,25,0, 0x10];
+        assert_eq!(area_formula(&src,0,&t,false).unwrap(),"'A''B'!$A$1:$C$5,'A''B'!$Z$8");
+        assert!(area_formula(&src,0,&t,true).is_none());
+        for size in 0..t.len() {
+            assert!(area_formula(&src,0,&t[..size],false).is_none());
+        }
+        for xti in [1,2,3] {
+            t[19] = xti;
+            assert!(area_formula(&src,0,&t,false).is_none());
+        }
+        t[19] = 0;
+        t[25] = 0x03; // PtgAdd is not a union.
+        assert!(area_formula(&src,0,&t,false).is_none());
+    }
 
     #[test]
     fn rejects_truncated_setup_and_ignores_custom_view() {

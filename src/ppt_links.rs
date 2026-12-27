@@ -10,6 +10,8 @@ pub(super) struct Catalog {
     pub targets: BTreeMap<u32, Value>,
     pub warnings: usize,
     count: usize,
+    order: Vec<u32>,
+    numbers: BTreeMap<u32, usize>,
 }
 
 fn destination(data: &[u8]) -> Result<(u32, Value)> {
@@ -51,6 +53,21 @@ impl Catalog {
         let mut budget = 16 * 1024 * 1024usize;
         for group in records(document) {
             let group = group?;
+            // Index only presentation slides in the current document revision.
+            // Master and notes IDs are independent, and file offsets are not page order.
+            if group.tag == 4080 && group.flags >> 4 == 0 {
+                for entry in records(group.data) {
+                    let entry = entry?;
+                    if entry.tag == 1011 {
+                        let id = word(entry.data, 12)?;
+                        table.order.push(id);
+                        ensure!(
+                            table.numbers.insert(id, table.order.len()).is_none(),
+                            "duplicate slide id"
+                        );
+                    }
+                }
+            }
             if group.tag != 1033 {
                 continue;
             }
@@ -79,6 +96,33 @@ impl Catalog {
             }
         }
         Ok(table)
+    }
+
+    // PowerPoint stores "SlideID,SlideIndex,SlideTitle" in LocationAtom.
+    // POI also writes this tuple in the target slot. Interpret it only for
+    // LT_SlideNumber, never as an external presentation's subaddress.
+    fn slide(&self, id: u32) -> Option<(u32, usize)> {
+        let dest = self.targets.get(&id)?;
+        let location = dest["location"].as_str().unwrap_or_default();
+        let target = dest["target"].as_str().unwrap_or_default();
+        let tuple = match (location, target) {
+            ("", s) | (s, "") => s,
+            _ => return None,
+        };
+        // The optional title may be large or contain commas. Bound the work
+        // per action even if many text ranges share this destination.
+        let prefix = &tuple.as_bytes()[..tuple.len().min(64)];
+        let mut fields = prefix.splitn(3, |b| *b == b',');
+        let first = fields.next()?.trim_ascii();
+        let second = fields.next()?.trim_ascii();
+        fields.next()?;
+        if !first.is_empty() && first != b"0" {
+            let slide_id = std::str::from_utf8(first).ok()?.parse::<u32>().ok()?;
+            // A deleted slide must not silently jump to its replacement.
+            return Some((slide_id, *self.numbers.get(&slide_id)?));
+        }
+        let number = std::str::from_utf8(second).ok()?.parse::<usize>().ok()?;
+        Some((*self.order.get(number.checked_sub(1)?)?, number))
     }
 
     fn action(&mut self, record: Record) -> Result<Option<Value>> {
@@ -112,6 +156,14 @@ impl Catalog {
             {
                 self.warnings += 1;
                 link["unresolved"] = json!(true);
+            } else if b[8] == 4 && b[12] == 7 {
+                if let Some((slide_id, number)) = self.slide(id) {
+                    link["slide_id"] = json!(slide_id);
+                    link["slide_number"] = json!(number);
+                } else {
+                    self.warnings += 1;
+                    link["unresolved"] = json!(true);
+                }
             }
         } else if b[8] == 4 {
             self.warnings += 1;
@@ -262,6 +314,16 @@ mod tests {
         rec(if hover { 31 } else { 15 }, 4082, &rec(0, 4083, &b))
     }
 
+    fn pages(instance: u16, ids: &[u32]) -> Vec<u8> {
+        let mut records = vec![];
+        for id in ids {
+            let mut atom = [0; 20];
+            atom[12..16].copy_from_slice(&id.to_le_bytes());
+            records.extend(rec(0, 1011, &atom));
+        }
+        rec((instance << 4) | 15, 4080, &records)
+    }
+
     #[test]
     fn jump_and_hover_in_shape() {
         let location: Vec<u8> = "257,2,目录"
@@ -269,7 +331,12 @@ mod tests {
             .flat_map(u16::to_le_bytes)
             .collect();
         let external = [rec(0, 4051, &21u32.to_le_bytes()), rec(48, 4026, &location)].concat();
-        let doc = rec(15, 1033, &rec(15, 4055, &external));
+        let doc = [
+            rec(15, 1033, &rec(15, 4055, &external)),
+            pages(1, &[257]),
+            pages(0, &[257, 256]),
+            pages(2, &[257]),
+        ].concat();
         let mut table = Catalog::read(&doc).unwrap();
         let client = [
             info(false, 3, 2, 0),
@@ -290,8 +357,32 @@ mod tests {
         assert_eq!(actions[0]["jump"], "previous");
         assert_eq!(actions[1]["trigger"], "hover");
         assert_eq!(actions[1]["id"], 21);
+        assert_eq!(actions[1]["slide_id"], 257);
+        assert_eq!(actions[1]["slide_number"], 1);
         assert_eq!(table.targets[&21]["location"], "257,2,目录");
         assert_eq!(table.warnings, 0);
+    }
+
+    #[test]
+    fn internal_slide_tuples_and_stale_destinations() {
+        let mut table = Catalog::read(&pages(0, &[315, 256])).unwrap();
+        table.targets.insert(1, json!({"target":"315,2,Title,with,commas"}));
+        table.targets.insert(2, json!({"location":",2,"}));
+        table.targets.insert(3, json!({"location":"999,1,deleted"}));
+        table.targets.insert(4, json!({"target":"other.ppt","location":"315,1,title"}));
+        table.targets.insert(5, json!({"location":",0,"}));
+        let mut shape = json!({});
+        for id in 1..=5 {
+            table.shape(&mut shape, &info(false, 4, 0, id)).unwrap();
+        }
+        let actions = shape["hyperlinks"].as_array().unwrap();
+        assert_eq!(actions[0]["slide_number"], 1);
+        assert_eq!(actions[1]["slide_id"], 256);
+        for action in &actions[2..] {
+            assert_eq!(action["unresolved"], true);
+            assert!(action.get("slide_number").is_none());
+        }
+        assert_eq!(table.warnings, 3);
     }
 
     #[test]

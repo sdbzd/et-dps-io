@@ -52,6 +52,27 @@ class PrintSettings(unittest.TestCase):
         self.assertEqual(bad["row_breaks"], [])
         self.assertEqual(bad["orientation"], "portrait")
 
+    def test_biff_title_label(self):
+        # Change only the fixed-size Lbl payload of the pinned sample. CFB
+        # allocation and the BIFF sheet offsets therefore remain unchanged.
+        src = (Path(os.environ["POI_DIR"]) / "SimpleWithPrintArea.xls").read_bytes()
+        prefix = bytes.fromhex("18001b00 20000001 0b000000 01000000 000000")
+        area = prefix + bytes.fromhex("06 3b0000 00000400 00000200")
+        self.assertEqual(src.count(area), 1)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "titles.xls"
+            for coords, expected in [("00000200 0000ff00", "$1:$3"),
+                                     ("0000ffff 01000200", "$B:$C")]:
+                title = prefix + bytes.fromhex("07 3b0000 " + coords)
+                path.write_bytes(src.replace(area, title))
+                settings = self.read(path)
+                self.assertEqual(settings["titles_formula"], "'Sheet1'!" + expected)
+                self.assertNotIn("area_formula", settings)
+            path.write_bytes(src.replace(area, prefix + bytes([7]) + area[-11:]))
+            invalid = self.read(path)
+            self.assertTrue(invalid["warnings"]["titles_formula"])
+            self.assertNotIn("titles_formula", invalid)
+
     def test_header_control_codes(self):
         text = self.read("DBCSHeader.xls")
         self.assertEqual(text["odd_header"], "&Lएक&Cहोगा&Rजा")
