@@ -177,35 +177,30 @@ pub(super) fn pivots(
     Ok(())
 }
 
-// Preserve the original style tables, including attributes such as theme,
-// tint and applyFont. References remain local indices, not resolved RGB.
-fn props(n: Node) -> Value {
-    let mut value = json!({});
-    for a in n.attributes() {
-        value[a.name()] = json!(a.value());
-    }
-    value
-}
+use super::xmltext::{props, spreadsheet_runs, style_part};
 
-fn style_part(n: Node, level: u8) -> Value {
-    let mut value = props(n);
-    if level > 0 {
-        for sub in n.children().filter(|x| x.is_element() && !is(*x, "extLst")) {
-            let name = sub.tag_name().name();
-            let v = style_part(sub, level - 1);
-            if name == "stop" {
-                if value[name].is_null() {
-                    value[name] = json!([]);
-                }
-                if let Some(items) = value[name].as_array_mut() {
-                    items.push(v);
-                }
-            } else {
-                value[name] = v;
-            }
+pub(super) fn strings(
+    zip: &mut Zip,
+    budget: &mut u64,
+    refs: &Links,
+) -> Result<BTreeMap<u32, Value>> {
+    let mut map = BTreeMap::new();
+    let Some(path) = single(refs, "sharedStrings")? else {
+        return Ok(map);
+    };
+    let data = xml(zip, path, budget)?;
+    let doc = Document::parse(&data)?;
+    for (i, item) in doc
+        .root_element()
+        .children()
+        .filter(|x| is(*x, "si"))
+        .enumerate()
+    {
+        if let Some(rich) = spreadsheet_runs(item) {
+            map.insert(i as u32, rich);
         }
     }
-    value
+    Ok(map)
 }
 
 pub(super) fn styles(
@@ -252,7 +247,7 @@ pub(super) fn styles(
     Ok(())
 }
 
-pub(super) fn grid(root: Node, sheet: &mut Value) -> Result<()> {
+pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -> Result<()> {
     let Some(data) = child(root, "sheetData") else {
         return Ok(());
     };
@@ -279,6 +274,24 @@ pub(super) fn grid(root: Node, sheet: &mut Value) -> Result<()> {
                 continue;
             };
             cell["style"] = json!(style);
+            match c.attribute("t") {
+                Some("s") if !rich.is_empty() => {
+                    if let Some(index) = child(c, "v")
+                        .and_then(|n| n.text())
+                        .and_then(|v| v.parse::<u32>().ok())
+                    {
+                        if rich.contains_key(&index) {
+                            cell["rich_string"] = json!(index);
+                        }
+                    }
+                }
+                Some("inlineStr") => {
+                    if let Some(runs) = child(c, "is").and_then(spreadsheet_runs) {
+                        cell["rich_text"] = runs;
+                    }
+                }
+                _ => (),
+            }
             let Some(f) = child(c, "f") else { continue };
             let kind = f.attribute("t").unwrap_or("normal");
             let mut info = props(f);

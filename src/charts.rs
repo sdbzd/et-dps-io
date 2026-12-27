@@ -94,6 +94,10 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
     let raw = xml(zip, main, &mut budget)?;
     let doc = Document::parse(&raw)?;
     super::worksheet::styles(zip, &mut budget, &rels, book)?;
+    let rich = super::worksheet::strings(zip, &mut budget, &rels).unwrap_or_else(|e| {
+        book["rich_text_warning"] = json!(e.to_string());
+        BTreeMap::new()
+    });
     let sheets = book["sheets"].as_array_mut().context("workbook sheets")?;
     let mut parts = Parts::new();
     let mut index = HashMap::new();
@@ -121,7 +125,7 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         }
         let data = xml(zip, path, &mut budget)?;
         let xml_sheet = Document::parse(&data)?;
-        super::worksheet::grid(xml_sheet.root_element(), sheet)?;
+        super::worksheet::grid(xml_sheet.root_element(), sheet, &rich)?;
         if data.contains("conditionalFormatting") || data.contains("dataValidation") {
             super::worksheet::rules(xml_sheet.root_element(), sheet);
         } else {
@@ -155,6 +159,7 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
             }
         }
     }
+    book["rich_strings"] = json!(rich);
     book["pivot_caches"] = json!(caches);
     book["chart_parts"] = json!(parts);
     Ok(())

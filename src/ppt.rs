@@ -1,6 +1,8 @@
 //! MS-PPT current revision. Never scan arbitrary byte sequences for text.
 #[path = "geometry.rs"]
 pub(crate) mod geometry;
+#[path = "rich.rs"]
+mod rich;
 #[path = "timing.rs"]
 mod timing;
 use anyhow::{ensure, Context, Result};
@@ -275,11 +277,16 @@ fn drawing(
                 if r.tag == 0xf00d {
                     if let Some(ref mut s) = shape {
                         s["drawing_range"] = json!([start, out.texts.len()]);
+                        let mut blocks = Vec::new();
                         for inner in records(b) {
                             let a = inner?;
+                            rich::consume(&mut blocks, a)?;
                             if a.tag == 3998 {
                                 s["outline_index"] = json!(word(a.data, 0)?);
                             }
+                        }
+                        if !blocks.is_empty() {
+                            s["text_blocks"] = Value::Array(blocks);
                         }
                     }
                 }
@@ -309,12 +316,16 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
     let document = expect(data, offset(&root)?, 1000)?;
     let slots = image_slots(document, pictures)?;
     let mut size = None;
+    let mut fonts = json!({});
     let mut groups: [Vec<Value>; 3] = Default::default();
     let mut ids = HashSet::new();
     let mut used = HashSet::new();
     let mut budget = 128 * 1024 * 1024usize;
     for record in records(document) {
         let r = record?;
+        if r.tag == 1010 {
+            fonts = rich::fonts(r.data)?;
+        }
         if r.tag == 1001 {
             size = Some([word(r.data, 0)?, word(r.data, 4)?]);
         }
@@ -343,7 +354,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                 budget = budget.checked_sub(slide.data.len()).context("page limit")?;
                 let mut d = Drawing::default();
                 drawing(slide.data, 0, &mut d, &slots, None, false)?;
-                let mut page = json!({"id":id,"outline":[],"drawing":d.texts,"shapes":d.shapes});
+                let mut page = json!({"id":id,"outline":[],"outline_blocks":[],"drawing":d.texts,"shapes":d.shapes});
                 if group == 0 {
                     page["hidden"] = json!(false);
                     page["timeline"] = json!([]);
@@ -375,14 +386,22 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                     "missing page atom"
                 );
                 pages.push(page);
-            } else if matches!(e.tag, 4000 | 4008) {
+            } else if matches!(e.tag, 3999 | 4000 | 4008 | 4001) {
                 let page = pages.last_mut().context("unowned outline text")?;
+                rich::consume(page["outline_blocks"].as_array_mut().unwrap(), e)?;
+                if !matches!(e.tag, 4000 | 4008) {
+                    continue;
+                }
                 page["outline"]
                     .as_array_mut()
                     .unwrap()
                     .push(json!(text(e)?));
             }
         }
+    }
+    let mut text_budget = 64 * 1024 * 1024;
+    for page in groups.iter_mut().take(2).flatten() {
+        rich::bind(page, &mut text_budget)?;
     }
     let [mut slides, masters, notes] = groups;
     timing::resolve(&mut slides, &masters)?;
@@ -416,7 +435,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
         }
     }
     Ok(
-        json!({"format":"PPT","picture_references":references,"unresolved_pictures":unresolved,"slides":slides,"masters":masters,"size_master_units":size.context("missing size")?}),
+        json!({"format":"PPT","fonts":fonts,"picture_references":references,"unresolved_pictures":unresolved,"slides":slides,"masters":masters,"size_master_units":size.context("missing size")?}),
     )
 }
 

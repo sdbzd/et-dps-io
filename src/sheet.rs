@@ -2,8 +2,12 @@
 mod arrays;
 #[path = "pivot.rs"]
 pub(crate) mod pivot;
+#[path = "refs.rs"]
+mod refs;
 #[path = "rules.rs"]
 mod rules;
+#[path = "strings.rs"]
+mod strings;
 use anyhow::{ensure, Context, Result};
 use calamine::{Data, Dimensions, Range, Reader, SheetVisible, Xls, Xlsx};
 use serde_json::{json, Value};
@@ -63,6 +67,7 @@ fn cells(values: Range<Data>, formulas: Range<String>) -> (BTreeMap<String, Valu
 
 #[derive(Default)]
 struct Tab {
+    rich: Vec<(String, u32)>,
     pivots: pivot::Views,
     rules: rules::Rules,
     formulas: FormulaInfo,
@@ -80,6 +85,8 @@ struct Tab {
 
 #[derive(Default)]
 struct Biff {
+    rich: BTreeMap<u32, Value>,
+    rich_warning: Option<String>,
     pivots: pivot::Sources,
     sources: Sources,
     tabs: HashMap<usize, Tab>,
@@ -228,11 +235,24 @@ fn biff(data: &[u8]) -> Result<Biff> {
         if biff8 && depth == 1 && active.is_none() {
             if let Some(id) = sheet {
                 let tab = result.tabs.entry(id).or_default();
+                if tag == 0xfd && b.len() >= 10 && !result.rich.is_empty() {
+                    let index = u32::from_le_bytes(b[6..10].try_into()?);
+                    if result.rich.contains_key(&index) {
+                        tab.rich
+                            .push((addr((u16at(b) as u32, u16at(&b[2..]) as u32)), index));
+                    }
+                }
                 tab.layout(tag, b)?;
                 tab.formulas.parse(tag, b)?;
                 tab.rules.read(tag, b)?;
                 tab.pivots.read(tag, b, &result.pivots)?;
             } else {
+                if tag == 0xfc {
+                    match strings::parse(b, &data[pos + 4 + size..]) {
+                        Ok(t) => result.rich = t,
+                        Err(e) => result.rich_warning = Some(e.to_string()),
+                    }
+                }
                 result.sources.global(tag, b)?;
                 result.global(tag, b)?;
                 result.pivots.read(tag, b)?;
@@ -337,6 +357,11 @@ where
                 .map(|d| format!("{}:{}", addr(d.start), addr(d.end)))
                 .collect();
             if format == "BIFF" {
+                for (key, id) in chart.rich {
+                    if let Some(cell) = map.get_mut(&key) {
+                        cell["rich_string"] = json!(id);
+                    }
+                }
                 chart.rules.write(&mut page);
                 chart.pivots.write(&mut page);
                 page["formula_groups"] = json!(chart.formulas.groups);
@@ -360,7 +385,12 @@ where
                             }
                         }
                     }
+                    let source = meta["anchor"].as_str().unwrap_or(&key);
+                    let refs = chart.formulas.references.get(source);
                     cell["formula_info"] = meta;
+                    if let Some(links) = refs {
+                        refs::apply(cell, links, &info.sources);
+                    }
                     if cell["formula"].is_null()
                         && cell["formula_error"].is_null()
                         && cell["formula_anchor"].is_null()
@@ -428,6 +458,10 @@ where
                 }
             }
         }
+        result["rich_strings"] = json!(info.rich);
+        if let Some(w) = info.rich_warning {
+            result["rich_text_warning"] = json!(w);
+        }
         result["palette"] = json!(info.palette);
         result["styles"] = json!(info.styles);
         result["fonts"] = json!(info.fonts);
@@ -463,6 +497,7 @@ fn column_boundaries() {
 #[derive(Default)]
 struct Sources {
     books: Vec<bool>,
+    external: Vec<Option<refs::External>>,
     xti: Vec<(u16, u16, u16)>,
     names: Vec<String>,
 }
@@ -471,7 +506,12 @@ impl Sources {
     fn global(&mut self, tag: u16, b: &[u8]) -> Result<()> {
         match tag {
             0x85 if b.len() >= 8 => self.names.push(string8(&b[7..], b[6] as usize)?),
-            0x1ae => self.books.push(b.len() == 4 && b[2..] == [1, 4]),
+            0x1ae => {
+                let internal = b.len() == 4 && b[2..] == [1, 4];
+                self.books.push(internal);
+                self.external
+                    .push(if internal { None } else { refs::external(b) });
+            }
             0x17 if b.len() >= 2 => {
                 // A continued table can split an entry. Keep unresolved slots
                 // unresolved instead of shifting later XTI indices.
@@ -591,6 +631,7 @@ impl ChartState {
 
 #[derive(Default)]
 struct FormulaInfo {
+    references: HashMap<String, Vec<u16>>,
     arrays: HashMap<String, usize>,
     records: BTreeMap<String, Value>,
     groups: Vec<Value>,
@@ -611,6 +652,9 @@ impl FormulaInfo {
                     u16at(&tokens[3..]) as u32
                 )));
             }
+            if let Some(links) = refs::scan(tokens).filter(|x| !x.is_empty()) {
+                self.references.insert(key.clone(), links);
+            }
             self.records.insert(key, info);
         }
         if tag == 0x4bc || tag == 0x221 {
@@ -618,6 +662,17 @@ impl FormulaInfo {
             let first = addr((u16at(b) as u32, b[4] as u32));
             let last = addr((u16at(&b[2..]) as u32, b[5] as u32));
             let mut g = json!({"kind":if tag==0x4bc{"shared"}else{"array"},"range":format!("{first}:{last}")});
+            let start = if tag == 0x4bc { 10 } else { 14 };
+            if b.len() >= start {
+                let end = start + u16at(&b[start - 2..]) as usize;
+                if let Some(links) = b
+                    .get(start..end)
+                    .and_then(refs::scan)
+                    .filter(|x| !x.is_empty())
+                {
+                    self.references.insert(first.clone(), links);
+                }
+            }
             if tag == 0x4bc {
                 g["uses"] = json!(b[7]);
             } else {
