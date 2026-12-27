@@ -15,6 +15,8 @@ permissions:
   contents: read
 jobs:
   test:
+    outputs:
+      package: ${{ steps.package.outputs.name }}
     runs-on: ${{ inputs.platform || 'windows-latest' }}
     timeout-minutes: 20
     env:
@@ -65,6 +67,16 @@ jobs:
         if: runner.os == 'Windows'
         id: package
         run: python -m tools.windows_package
+      - name: Check the WPS desktop fixtures with Windows PowerShell (source files only)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Copy-Item dist tools/wps/reader -Recurse
+          & ./tools/wps/Verify.ps1 -SourceOnly
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content tools/wps/check-*/report.json -Raw -Encoding UTF8
+            exit 1
+          }
       - name: Stage optional manual build
         if: runner.os != 'Windows'
         shell: python
@@ -84,3 +96,77 @@ jobs:
           name: ${{ steps.package.outputs.name || 'et-dps-io-linux-x64' }}
           path: dist/
           if-no-files-found: error
+
+  distribution:
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.archive.outputs.version }}
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.test.outputs.package }}
+          path: dist
+      - name: Verify distribution and archive the tested bytes
+        id: archive
+        shell: pwsh
+        run: |
+          $info = Get-Content dist/BUILD.json -Raw | ConvertFrom-Json
+          $version = $info.version
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$' -or $info.commit -ne $env:GITHUB_SHA) { throw "Wrong build" }
+          $base = "et-dps-io-$version-windows-x64.zip"
+          New-Item -ItemType Directory delivery | Out-Null
+          Compress-Archive -Path dist/* -DestinationPath "delivery/$base"
+          Expand-Archive -LiteralPath "delivery/$base" -DestinationPath check
+          $expected = @('BUILD.json','et-dps-io.exe','README.md','RELEASE.md','SHA256SUMS.txt','THIRD-PARTY.txt')
+          if (Compare-Object $expected (Get-ChildItem check -Force).Name) { throw "Unexpected archive contents" }
+          foreach ($name in $expected) {
+            if ((Get-FileHash "check/$name").Hash -ne (Get-FileHash "dist/$name").Hash) { throw "Archive mismatch" }
+          }
+          if ((Get-FileHash check/et-dps-io.exe).Hash -ne $info.sha256) { throw "EXE mismatch" }
+          $digest = (Get-FileHash "delivery/$base").Hash.ToLowerInvariant()
+          "$digest  $base" | Set-Content -Encoding ascii "delivery/$base.sha256"
+          Copy-Item check/RELEASE.md delivery/
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "digest=$digest" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v6
+        with:
+          name: verified-distribution
+          path: delivery/
+          if-no-files-found: error
+
+  publish:
+    needs: distribution
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == format('Release v{0}', needs.distribution.outputs.version)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: verified-distribution
+      - name: Publish a stable Windows release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.distribution.outputs.version }}
+          EXPECTED: ${{ needs.distribution.outputs.digest }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "Expected a stable version" }
+          $base = "et-dps-io-$env:VERSION-windows-x64.zip"
+          if ((Get-FileHash $base).Hash -ne $env:EXPECTED) { throw "Wrong release archive" }
+          $repo = $env:GITHUB_REPOSITORY
+          $head = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($head -ne $env:GITHUB_SHA) { throw "The main branch moved" }
+          $tag = "v$env:VERSION"
+          $existing = gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+          if ($LASTEXITCODE -ne 0 -or $existing -contains "refs/tags/$tag") { throw "Cannot confirm unused tag" }
+          gh release create $tag $base "$base.sha256" --repo $repo --target $env:GITHUB_SHA --title "ET & DPS IO $tag" --notes-file RELEASE.md

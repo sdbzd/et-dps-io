@@ -268,6 +268,17 @@ pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -
                 continue;
             };
             let style = c.attribute("s").unwrap_or("0").parse::<u32>()?;
+            let formula = child(c, "f");
+            // A shared follower or data table can have neither a local
+            // expression nor a cached value. Keep its group membership
+            // without inventing a result or treating it as a styled blank.
+            let kind = formula.and_then(|f| f.attribute("t"));
+            if matches!(kind, Some("shared" | "dataTable" | "array"))
+                && sheet["cells"].get(pos).is_none()
+                && valid_cell_ref(pos)
+            {
+                sheet["cells"][pos] = json!({});
+            }
             let Some(cell) = sheet["cells"].get_mut(pos) else {
                 if style != 0 {
                     blanks.insert(pos.to_string(), json!(style));
@@ -293,7 +304,7 @@ pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -
                 }
                 _ => (),
             }
-            let Some(f) = child(c, "f") else { continue };
+            let Some(f) = formula else { continue };
             let kind = f.attribute("t").unwrap_or("normal");
             let mut info = props(f);
             info["kind"] = json!(kind);
@@ -353,6 +364,26 @@ pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -
     Ok(())
 }
 
+#[test]
+fn uncached_formula_groups() {
+    let xml = r#"<worksheet><sheetData>
+        <row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A2">C1*3</f><v>36</v></c>
+        <c r="B1"><f t="dataTable" ref="B1:B3" r1="D1"/></c></row>
+        <row r="2"><c r="A2" s="5"><f t="shared" si="0"/></c><c r="C2" s="4"/></row>
+        </sheetData></worksheet>"#;
+    let doc = Document::parse(xml).unwrap();
+    let mut sheet = json!({"cells":{"A1":{"formula":"=C1*3","value":36}}});
+    grid(doc.root_element(), &mut sheet, &BTreeMap::new()).unwrap();
+    let cells = &sheet["cells"];
+    assert_eq!(cells["A1"]["value"], 36);
+    assert_eq!(cells["A2"]["formula_info"]["anchor"], "A1");
+    assert_eq!(cells["A2"]["style"], 5);
+    assert!(cells["A2"].get("value").is_none());
+    assert_eq!(cells["B1"]["formula_info"]["kind"], "dataTable");
+    assert_eq!(sheet["formula_groups"][1]["range"], "B1:B3");
+    assert_eq!(sheet["blank_styles"], json!({"C2":4}));
+}
+
 // Keep legacy cell comments separate from the sparse grid. A cell may have
 // no value and still own an annotation. Do not include phonetic guides in
 // the body or conflate threaded discussions with legacy comments.
@@ -384,7 +415,7 @@ pub(super) fn comments(
             warnings += 1;
             break;
         }
-        let Some(key) = n.attribute("ref").filter(|s| valid_comment_ref(s)) else {
+        let Some(key) = n.attribute("ref").filter(|s| valid_cell_ref(s)) else {
             warnings += 1;
             continue;
         };
@@ -438,7 +469,7 @@ pub(super) fn comments(
     Ok(())
 }
 
-fn valid_comment_ref(s: &str) -> bool {
+fn valid_cell_ref(s: &str) -> bool {
     let n = s.bytes().take_while(u8::is_ascii_uppercase).count();
     if !(1..=3).contains(&n) || s.len() <= n || s.len() > n + 7 {
         return false;

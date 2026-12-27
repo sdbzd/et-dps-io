@@ -7,3 +7,8 @@ poi-cases/
 /cases/
 
 /dist/
+
+/tools/wps/reader/
+/tools/wps/check-*/
+/tools/wps/native.et
+/tools/wps/native.dps

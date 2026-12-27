@@ -3,6 +3,8 @@
 pub(crate) mod geometry;
 #[path = "ppt_links.rs"]
 mod links;
+#[path = "ppt_table.rs"]
+mod ppt_table;
 #[path = "rich.rs"]
 mod rich;
 #[path = "slide_comments.rs"]
@@ -189,6 +191,10 @@ fn properties(record: Record, shape: &mut Value, slots: &[Option<usize>]) -> Res
             continue;
         }
         let role = match op & 0x3fff {
+            0x039f if raw & 1 != 0 => {
+                shape["is_table"] = json!(true);
+                continue;
+            }
             0x0104 => "picture",
             0x0186 => "fill",
             0x0004 => {
@@ -431,6 +437,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
     let mut text_budget = 64 * 1024 * 1024;
     for page in groups.iter_mut().take(2).flatten() {
         rich::bind(page, &mut text_budget)?;
+        ppt_table::bind(page["shapes"].as_array_mut().unwrap());
     }
     let [mut slides, masters, notes] = groups;
     timing::resolve(&mut slides, &masters)?;

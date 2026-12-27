@@ -198,6 +198,10 @@ class Features(unittest.TestCase):
         self.assertEqual(index[2052]["page_box"],[2148,764,2413,234])
         self.assertEqual(sum(s.get("group_id")==2050 for s in shapes),29)
 
+        ids = [list(range(i, i+3)) for i in range(2051, 2069, 3)]
+        self.assertEqual(index[2050]["table_shape_ids"], ids)
+        self.assertEqual(index[2050]["table"], [[index[k].get("text","") for k in row] for row in ids])
+
     def binary_pivot(self,name):
         doc=self.read(name)
         view,=[t for s in doc["sheets"] for t in s["pivot_tables"]]

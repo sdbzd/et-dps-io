@@ -265,7 +265,7 @@ fn biff(data: &[u8]) -> Result<Biff> {
                         Err(e) => result.rich_warning = Some(e.to_string()),
                     }
                 }
-                result.sources.global(tag, b)?;
+                result.sources.global(tag, b, &data[pos + 4 + size..])?;
                 if tag == 0x18 {
                     printing::name(b, &mut result);
                 }
@@ -521,7 +521,7 @@ struct Sources {
 }
 
 impl Sources {
-    fn global(&mut self, tag: u16, b: &[u8]) -> Result<()> {
+    fn global(&mut self, tag: u16, b: &[u8], mut next: &[u8]) -> Result<()> {
         match tag {
             0x85 if b.len() >= 8 => self.names.push(string8(&b[7..], b[6] as usize)?),
             0x1ae => {
@@ -531,15 +531,26 @@ impl Sources {
                     .push(if internal { None } else { refs::external(b) });
             }
             0x17 if b.len() >= 2 => {
-                // A continued table can split an entry. Keep unresolved slots
-                // unresolved instead of shifting later XTI indices.
                 let n = u16at(b) as usize;
                 ensure!(
                     self.xti.len() + n <= 65536,
                     "too many chart reference entries"
                 );
+                // EXTERNSHEET is a flat array of six-byte references. A
+                // CONTINUE may start partway through a reference. Never
+                // consume another record type or shift unresolved indices.
+                let mut data = std::borrow::Cow::Borrowed(&b[2..]);
+                while data.len() < n * 6 && next.len() >= 4 && u16at(next) == 0x3c {
+                    let end = 4 + u16at(&next[2..]) as usize;
+                    let Some(part) = next.get(4..end).filter(|p| !p.is_empty()) else {
+                        break;
+                    };
+                    let count = part.len().min(n * 6 - data.len());
+                    data.to_mut().extend_from_slice(&part[..count]);
+                    next = &next[end..];
+                }
                 for i in 0..n {
-                    let triple = if let Some(t) = b.get(2 + i * 6..8 + i * 6) {
+                    let triple = if let Some(t) = data.get(i * 6..6 + i * 6) {
                         (u16at(t), u16at(&t[2..]), u16at(&t[4..]))
                     } else {
                         (0xffff, 0xffff, 0xffff)
@@ -582,6 +593,31 @@ impl Sources {
         };
         Some(json!({"source":"cells","sheet":name,"range":range}))
     }
+}
+
+#[test]
+fn continued_sheet_references() {
+    let mut src = Sources {
+        names: vec!["公开".into(), "隐藏".into()],
+        books: vec![true],
+        ..Default::default()
+    };
+    let head = [2, 0, 0, 0, 0, 0, 0, 0, 0];
+    let tail = [0x3c, 0, 2, 0, 0, 1, 0x3c, 0, 3, 0, 0, 1, 0];
+    src.global(0x17, &head, &tail).unwrap();
+    let mut cell = json!({"formula":"='隐藏'!A1","formula_info":{},"value":36});
+    refs::apply(&mut cell, &[1], &src);
+    let reference = &cell["formula_info"]["sheet_references"][0];
+    assert_eq!(reference["first"], "隐藏");
+    assert_eq!(cell["value"], 36);
+    let mut interrupted = tail;
+    interrupted[6] = 0x85;
+    src.global(0x17, &head, &interrupted).unwrap();
+    src.global(0x17, &head[..8], &tail[..12]).unwrap();
+    assert_eq!(src.xti[2], (0, 0, 0));
+    assert_eq!(src.xti[3], (0xffff, 0xffff, 0xffff));
+    assert_eq!(src.xti[4], (0, 0, 0));
+    assert_eq!(src.xti[5], (0xffff, 0xffff, 0xffff));
 }
 
 #[derive(Default)]

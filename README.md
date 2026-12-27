@@ -2,11 +2,13 @@
 
 [![reader-tests](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml/badge.svg)](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml)
 
-Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。Windows x64 版只需复制一个 `et-dps-io.exe` 即可运行。无需另装 VC++ 运行库、Rust、Python、Office 或 WPS。当前为 0.2.0-rc.1，Windows x64 只读候选版。详见 [候选版说明](RELEASE.md)。
+Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。Windows x64 版只需复制一个 `et-dps-io.exe` 即可运行。无需另装 VC++ 运行库、Rust、Python、Office 或 WPS。
+
+[下载 Windows x64 版](https://github.com/sdbzd/et-dps-io/releases/download/v0.2.0/et-dps-io-0.2.0-windows-x64.zip) · [版本说明和校验文件](https://github.com/sdbzd/et-dps-io/releases/tag/v0.2.0) · [读取范围](#读取范围)
 
 ## 使用
 
-在 [Actions](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml) 中选择最近一次成功的构建，下载名称含有 `windows-x64` 和对应版本号的压缩包。解压后可传入多个文件，程序依次向标准输出写入 UTF-8 JSON，每个文件一行。Windows 下建议在命令提示符或 PowerShell 7.4 以上使用重定向。
+从 [Releases](https://github.com/sdbzd/et-dps-io/releases) 下载正式版 ZIP，按 [校验说明](RELEASE.md) 核对摘要。解压后可传入多个文件，程序依次向标准输出写入 UTF-8 JSON，每个文件一行。Windows 下建议在命令提示符或 PowerShell 7.4 以上使用重定向。
 
 ```console
 et-dps-io.exe --version
@@ -32,6 +34,10 @@ et-dps-io.exe --extract-images meeting-images meeting.dps
 目标目录须为新目录，已存在时程序退出，不会覆盖文件。程序按当前页面和母版的形状引用查找图片，校验图片表中的偏移、长度及标识符。同一图片记录即使被多页引用也只写一次。支持原始 PNG、JPEG、GIF 字节。矢量图片不转换，未匹配的引用列入清单。此命令限二进制演示，默认读取命令不会写出图片。
 
 打开导出目录的 manifest.json 可以查找每张图的用途。images 中的 uses 记录页码或母版序号（从 1 开始）、内部页面 ID、形状 ID 和角色。picture_index 从 0 开始，对应读取结果的 pictures 数组。缺失素材会出现在 unresolved，未导出的格式没有 file 字段。
+
+## 二进制演示表格
+
+在 `slides[].shapes[]` 中查找 `is_table=true`。对完整的矩形网格，`table` 按行列给出文字，`table_shape_ids` 提供对应单元格的图形编号。读取时请避免重复统计子图形文字。合并单元格等复杂布局可能只有原始图形和 `unresolved_table=true`。
 
 ## 读取批注
 
@@ -110,10 +116,12 @@ python compare.py $env:NATIVE_EXE
 
 ## Windows WPS 校验
 
-安装支持 COM 的 WPS、requirements.txt 中的依赖和 pywin32 后，指定已构建的原生程序运行校验。
+仅用 Windows PowerShell 与 WPS 桌面程序即可核对合成样本。请按 [实机核对说明](tools/wps/使用说明.txt) 另存并重开 ET 与 DPS，再运行 Verify.ps1。CI 中的 `-SourceOnly` 仅核对 XLSX 与 PPTX 源文件。
+
+也可安装支持 COM 的 WPS、requirements.txt 中的依赖和 pywin32 后，指定已构建的原生程序运行校验。
 
 ```powershell
-python wps_check.py --exe .\target\release\et-dps-io.exe
+python wps_check.py --exe .\target\x86_64-pc-windows-msvc\release\et-dps-io.exe
 ```
 
 传入 --exe 或配置 NATIVE_EXE 时，报告分别列出 Python 和 Rust 的结果，两者均通过才判定通过。两项都未设置时只运行 Python，报告中的 rust_tested 为 false。脚本只打开新建测试副本，尝试查找本机类型库中的原生格式枚举，再另存为 ET、DPS 并检查内容。若本机未公开对应枚举，可传入经该版本确认的 --et-id、--dps-id。需独立确认保存格式。结果保存在新建的 wps-* 目录。此项不包含在云端 CI 通过数内。
