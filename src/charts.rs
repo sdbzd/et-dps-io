@@ -121,6 +121,10 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         }
         let sheet_rels = links(zip, path, &mut budget)?;
         super::worksheet::pivots(zip, &mut budget, &sheet_rels, sheet, &mut caches)?;
+        if let Err(error) = super::worksheet::comments(zip, &mut budget, &sheet_rels, sheet) {
+            sheet["comment_warnings"] = json!(1);
+            sheet["comment_error"] = json!(error.to_string());
+        }
         // Preserve the grid when a very large part exceeds the optional XML scan budget.
         let idx = zip.index_for_name(path).context("worksheet part")?;
         let size = zip.by_index(idx)?.size();

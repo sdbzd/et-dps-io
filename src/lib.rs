@@ -1,8 +1,9 @@
 //! Read-only, content-detected document inspection.
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::io::{Cursor, Read};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufWriter, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
 
 mod charts;
 mod navigation;
@@ -14,12 +15,19 @@ mod xmltext;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 
-pub fn read(path: impl AsRef<Path>) -> Result<Value> {
+fn load(path: &Path) -> Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "expected a regular file");
+    ensure!(meta.len() <= LIMIT, "input limit");
+    // Still bound the read if the file grows after the metadata check.
     let mut data = Vec::new();
-    std::fs::File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut data)?;
-    inspect(&data)
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+pub fn read(path: impl AsRef<Path>) -> Result<Value> {
+    inspect(&load(path.as_ref())?)
 }
 
 fn stream(cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>> {
@@ -31,7 +39,17 @@ fn stream(cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>, name: &str) -> Result<Vec<
     Ok(data)
 }
 
+// No shared parser state survives a failed document. Convert unwinding
+// parser errors to a per-document failure, so later inputs can be read.
+fn decode(operation: impl FnOnce() -> Result<Value> + std::panic::UnwindSafe) -> Result<Value> {
+    std::panic::catch_unwind(operation).map_err(|_| anyhow::anyhow!("document parser panicked"))?
+}
+
 pub fn inspect(data: &[u8]) -> Result<Value> {
+    decode(|| inspect_inner(data))
+}
+
+fn inspect_inner(data: &[u8]) -> Result<Value> {
     ensure!(data.len() as u64 <= LIMIT, "input limit");
     let mut out = if data.starts_with(&[208, 207, 17, 224, 161, 177, 26, 225]) {
         let mut c = cfb::CompoundFile::open(Cursor::new(data))?;
@@ -89,14 +107,48 @@ pub fn inspect(data: &[u8]) -> Result<Value> {
     Ok(out)
 }
 
+// Track only files created by this invocation. A failed write must not
+// leave an incomplete manifest or recursively delete unowned files.
+struct Export<'a> {
+    root: &'a Path,
+    created: Vec<PathBuf>,
+    complete: bool,
+}
+
+impl<'a> Export<'a> {
+    fn start(root: &'a Path) -> Result<Self> {
+        fs::create_dir(root).context("supply a new output directory")?;
+        Ok(Self {
+            root,
+            created: Vec::new(),
+            complete: false,
+        })
+    }
+
+    fn create(&mut self, name: &str) -> Result<File> {
+        let path = self.root.join(name);
+        let file = File::create_new(&path)?;
+        self.created.push(path);
+        Ok(file)
+    }
+}
+
+impl Drop for Export<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            for path in self.created.iter().rev() {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(self.root);
+        }
+    }
+}
+
 /// Extract only raster images linked by current slide or master shapes.
 /// The caller supplies a new directory. Never overwrite a previous export.
 pub fn extract_images(source: impl AsRef<Path>, directory: impl AsRef<Path>) -> Result<Value> {
     use std::collections::BTreeMap;
-    use std::fs::{self, File};
-    use std::io::Write;
-    let mut data = Vec::new();
-    File::open(source)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    let data = load(source.as_ref())?;
     let deck = inspect(&data)?;
     ensure!(deck["format"] == "PPT", "requires a binary DPS, DPT or PPT");
     let mut compound = cfb::CompoundFile::open(Cursor::new(data.as_slice()))?;
@@ -124,8 +176,7 @@ pub fn extract_images(source: impl AsRef<Path>, directory: impl AsRef<Path>) -> 
             }
         }
     }
-    let root = directory.as_ref();
-    fs::create_dir(root).context("supply a new output directory")?;
+    let mut output = Export::start(directory.as_ref())?;
     let mut items = vec![];
     let mut exported = 0;
     for (index, uses) in linked {
@@ -136,7 +187,8 @@ pub fn extract_images(source: impl AsRef<Path>, directory: impl AsRef<Path>) -> 
             meta["payload_size"].as_u64(),
         ) {
             let bytes = raw
-                .get(start as usize..(start + size) as usize)
+                .get(usize::try_from(start)?..)
+                .and_then(|tail| tail.get(..usize::try_from(size).ok()?))
                 .context("bad picture bounds")?;
             let suffix = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                 Some("png")
@@ -149,7 +201,7 @@ pub fn extract_images(source: impl AsRef<Path>, directory: impl AsRef<Path>) -> 
             };
             if let Some(suffix) = suffix {
                 let name = format!("image-{:04}.{suffix}", index + 1);
-                File::create_new(root.join(&name))?.write_all(bytes)?;
+                output.create(&name)?.write_all(bytes)?;
                 item["file"] = json!(name);
                 item["bytes"] = json!(size);
                 exported += 1;
@@ -158,6 +210,44 @@ pub fn extract_images(source: impl AsRef<Path>, directory: impl AsRef<Path>) -> 
         items.push(item);
     }
     let manifest = json!({"exported":exported,"images":items,"unresolved":unresolved});
-    serde_json::to_writer_pretty(File::create_new(root.join("manifest.json"))?, &manifest)?;
+    let mut writer = BufWriter::new(output.create("manifest.json")?);
+    serde_json::to_writer_pretty(&mut writer, &manifest)?;
+    writer.flush()?;
+    output.complete = true;
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_unwind_is_a_document_error() {
+        let failed = decode(|| panic!("simulated parser failure"));
+        assert!(failed.unwrap_err().to_string().contains("parser"));
+        assert_eq!(decode(|| Ok(json!(42))).unwrap(), 42);
+    }
+
+    #[test]
+    fn export_rollback_preserves_foreign_files() {
+        let root = std::env::temp_dir().join(format!("et-dps-io-rollback-{}", std::process::id()));
+        let marker = root.join("manifest.json");
+        {
+            let mut output = Export::start(&root).unwrap();
+            output
+                .create("image-0001.png")
+                .unwrap()
+                .write_all(b"part")
+                .unwrap();
+            File::create_new(&marker)
+                .unwrap()
+                .write_all(b"keep")
+                .unwrap();
+            assert!(output.create("manifest.json").is_err());
+        }
+        assert!(!root.join("image-0001.png").exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"keep");
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 }

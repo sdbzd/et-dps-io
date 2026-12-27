@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     env:
       POI_DIR: poi-cases
-      NATIVE_EXE: target/release/${{ inputs.platform == 'ubuntu-latest' && 'et-dps-io' || 'et-dps-io.exe' }}
+      NATIVE_EXE: ${{ inputs.platform == 'ubuntu-latest' && 'target/release/et-dps-io' || 'target/x86_64-pc-windows-msvc/release/et-dps-io.exe' }}
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v6
@@ -35,17 +35,38 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-release-v1-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release --locked
-      - run: cargo test --release --locked --lib
+          key: ${{ runner.os }}-release-v2-${{ hashFiles('Cargo.lock') }}
+      - name: Build and test the Windows binary with the static C runtime
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --all-targets --target x86_64-pc-windows-msvc
+      - name: Optional manual build and tests
+        if: runner.os != 'Windows'
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked --all-targets
       - uses: actions/cache@v5
         with:
           path: poi-cases
           key: ${{ runner.os }}-fixtures-${{ hashFiles('wps-cases.tsv','poi.sha256','lo.sha256') }}
       - run: python fetch_cases.py
-      - run: python -m unittest -v
+      - name: Run the full CLI suite
+        shell: python
+        run: |
+          import unittest
+          suite = unittest.defaultTestLoader.discover(".")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped or not result.testsRun:
+              raise SystemExit("Tests failed, skipped or absent")
       - run: python compare.py "${{ env.NATIVE_EXE }}"
-      - name: Stage tested executable and SHA256
+      - name: Verify Windows portable distribution
+        if: runner.os == 'Windows'
+        id: package
+        run: python -m tools.windows_package
+      - name: Stage optional manual build
+        if: runner.os != 'Windows'
         shell: python
         run: |
           from hashlib import sha256
@@ -60,6 +81,6 @@ jobs:
           print(exe.name, exe.stat().st_size, 'bytes')
       - uses: actions/upload-artifact@v6
         with:
-          name: et-dps-io-${{ inputs.platform == 'ubuntu-latest' && 'linux-x64' || 'windows-x64' }}
+          name: ${{ steps.package.outputs.name || 'et-dps-io-linux-x64' }}
           path: dist/
           if-no-files-found: error
