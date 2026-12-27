@@ -352,3 +352,65 @@ pub(super) fn grid(root: Node, sheet: &mut Value, rich: &BTreeMap<u32, Value>) -
     }
     Ok(())
 }
+
+// Keep legacy cell comments separate from the sparse grid. A cell may have
+// no value and still own an annotation. Do not include phonetic guides in
+// the body or conflate threaded discussions with legacy comments.
+pub(super) fn comments(zip:&mut Zip,budget:&mut u64,refs:&Links,sheet:&mut Value)->Result<()> {
+    let Some(path)=single(refs,"comments")? else {return Ok(());};
+    let raw=xml(zip,path,budget)?;
+    let doc=Document::parse(&raw)?;
+    let root=doc.root_element();
+    ensure!(is(root,"comments"),"wrong comments part");
+    let authors: Vec<_>=child(root,"authors").into_iter().flat_map(|n|n.children())
+        .filter(|x|is(*x,"author")).map(|x|x.text().unwrap_or_default()).collect();
+    let list=child(root,"commentList").context("missing comment list")?;
+    let mut map=serde_json::Map::new();
+    let mut warnings=0usize;
+    let mut remaining=8*1024*1024usize;
+    for n in list.children().filter(|x|is(*x,"comment")) {
+        if map.len()>=65536 {warnings+=1;break;}
+        let Some(key)=n.attribute("ref").filter(|s|valid_comment_ref(s)) else {
+            warnings+=1;continue;
+        };
+        if let Some(old)=map.get_mut(key) {
+            *old=json!({"partial":true});
+            warnings+=1;
+            continue;
+        }
+        let mut item=json!({});
+        if let Some(id)=n.attribute("authorId").and_then(|s|s.parse::<usize>().ok()) {
+            item["author_id"]=json!(id);
+            if let Some(name)=authors.get(id).filter(|name|name.len()<=remaining) {
+                item["author"]=json!(name);
+                remaining-=name.len();
+            }
+        }
+        if let Some(body)=child(n,"text") {
+            let mut text=String::new();
+            for v in body.children() {
+                let t=if is(v,"t") { Some(v) } else if is(v,"r") {child(v,"t")} else {None};
+                if let Some(s)=t.and_then(|t|t.text()) {text.push_str(s);}
+            }
+            item["text"]=Value::String(text);
+            if let Some(rich)=spreadsheet_runs(body) { item["rich_text"]=rich; }
+        }
+        if !item["author"].is_string() || !item["text"].is_string() {
+            item["partial"]=json!(true);
+            warnings+=1;
+        }
+        map.insert(key.to_owned(),item);
+    }
+    if !map.is_empty(){sheet["comments"]=Value::Object(map);}
+    if warnings>0 {sheet["comment_warnings"]=json!(warnings);}
+    Ok(())
+}
+
+fn valid_comment_ref(s:&str)->bool {
+    let n=s.bytes().take_while(u8::is_ascii_uppercase).count();
+    if !(1..=3).contains(&n) || s.len()<=n || s.len()>n+7 {return false;}
+    let col=s.as_bytes()[..n].iter().fold(0usize,|a,&b|a*26+usize::from(b-b'A'+1));
+    let row=&s[n..];
+    col<=16384 && !row.starts_with('0') && row.bytes().all(|b|b.is_ascii_digit()) &&
+        row.parse::<u32>().is_ok_and(|r|r<=1048576)
+}

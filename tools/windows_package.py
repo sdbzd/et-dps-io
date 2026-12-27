@@ -1,0 +1,133 @@
+"""Assemble and exercise only the release executable and its user documentation."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = "x86_64-pc-windows-msvc"
+EXE = "et-dps-io.exe"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def smoke(dist, version):
+    # Use a real copy with a fresh cwd. Hide developer tools and any Office binaries
+    # from PATH and check an interleaved batch of native and OOXML files.
+    samples = [
+        ("case3.et", "表格 一.et", "BIFF"),
+        ("case18.ett", "表格模板.ett", "BIFF"),
+        ("case30.dps", "演示 𠮟.dps", "PPT"),
+        ("case29.dpt", "演示模板.dpt", "PPT"),
+        ("SimpleWithComments.xls", "批注.xls", "BIFF"),
+        ("SimpleWithComments.xlsx", "批注.xlsx", "XLSX"),
+        ("WithComments.ppt", "批注.ppt", "PPT"),
+        ("45545_Comment.pptx", "批注.pptx", "PPTX"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / "便携目录 含空格"
+        shutil.copytree(dist, stage)
+        exe = stage / EXE
+        env = dict(os.environ, PATH=str(Path(os.environ["SystemRoot"]) / "System32"))
+        def invoke(*args, status=0):
+            run = subprocess.run([exe, *args], cwd=stage, env=env, capture_output=True, timeout=90)
+            require(run.returncode == status, (run.returncode, run.stderr[:300]))
+            return run.stdout
+
+        require(invoke("--version").decode().strip() == f"et-dps-io {version}", "wrong version")
+        require("--extract-images" in invoke("--help").decode(), "missing help")
+        for sample, local, _ in samples:
+            shutil.copyfile(ROOT / "poi-cases" / sample, stage / local)
+        before = {p.name: digest(p) for p in stage.iterdir()}
+        lines = invoke(*(local for _, local, _ in samples)).splitlines()
+        for (_, local, fmt), line in zip(samples, lines, strict=True):
+            doc = json.loads(line)
+            require(doc["file"] == local and doc["format"] == fmt, local)
+            require(doc["scope"] == "partial" and "error" not in doc, local)
+            if fmt in ("BIFF", "XLSX"):
+                require(doc["sheets"], local)
+            else:
+                require(doc["slides"] or doc["masters"], local)
+        require({p.name: digest(p) for p in stage.iterdir()} == before, "unexpected writes")
+        # Missing and truncated inputs must not suppress the good file after them.
+        (stage / "损坏.et").write_bytes(b"PK")
+        results = invoke("不存在.dps", "损坏.et", samples[0][1], status=1).splitlines()
+        bad1, bad2, good = map(json.loads, results)
+        require("error" in bad1 and "error" in bad2 and good["format"] == "BIFF", "batch isolation")
+        output = json.loads(invoke("--extract-images", "导出图片", samples[2][1]))
+        require(output["exported"] == 122, "incomplete image extraction")
+        manifest = stage / "导出图片" / "manifest.json"
+        saved = digest(manifest)
+        invoke("--extract-images", "导出图片", samples[2][1], status=1)
+        require(digest(manifest) == saved, "overwrote previous export")
+        print("Portable smoke passed: 8 formats, Unicode paths, 2 bad inputs, 122 images, no overwrite")
+
+
+def main():
+    require(os.name == "nt", "Windows package requires a Windows host")
+    os.chdir(ROOT)
+    version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    source = Path(os.environ["NATIVE_EXE"])
+    data = source.read_bytes()
+    off = int.from_bytes(data[60:64], "little")
+    require(data[:2] == b"MZ" and data[off:off+6] == b"PE\0\0\x64\x86", "expected a Windows AMD64 binary")
+    dist = ROOT / "dist"
+    dist.mkdir()
+    for file in (source, Path("README.md"), Path("RELEASE.md")):
+        shutil.copyfile(file, dist / file.name)
+    notices(dist / "THIRD-PARTY.txt")
+    require(digest(source) == digest(dist / EXE), "tested executable changed")
+    info = {"version": version, "target": TARGET, "commit": os.environ["GITHUB_SHA"],
+            "run_id": os.environ["GITHUB_RUN_ID"], "sha256": digest(source),
+            "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip()}
+    (dist / "BUILD.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    checksums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(dist.iterdir()))
+    (dist / "SHA256SUMS.txt").write_text(checksums, encoding="ascii", newline="\n")
+    smoke(dist, version)
+    print(EXE, len(data), "bytes", digest(source))
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"name=et-dps-io-{version}-windows-x64", file=output)
+
+
+def notices(destination):
+    """Ship the upstream texts for the target build, including build dependencies."""
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET]))
+    blocks = {}
+    index = ["Third-party components used in the Windows build", ""]
+    count = 0
+    for pkg in sorted(metadata["packages"], key=lambda t: (t["name"], t["version"])):
+        if pkg["id"] == metadata["resolve"]["root"]:
+            continue
+        folder = Path(pkg["manifest_path"]).parent
+        files = sorted(p for p in folder.iterdir() if p.is_file() and
+                       p.name.lower().startswith(("license", "licence", "copying", "notice", "copyright")))
+        name = f'{pkg["name"]} {pkg["version"]}'
+        require(files, f"missing license text for {name}")
+        index.append(f'{name}   {pkg["license"] or pkg["license_file"]}')
+        for path in files:
+            body = path.read_text(encoding="utf-8-sig").strip()
+            require(body, f"empty notice for {name}")
+            number = blocks.setdefault(body, len(blocks) + 1)
+            index.append(f"  [{number}] {path.name}")
+        count += 1
+    require(count > 0, "empty component inventory")
+    for body, number in blocks.items():
+        index.extend(["", f"----- [{number}] -----", body])
+    destination.write_text("\n".join(index) + "\n", encoding="utf-8")
+    print("Third-party inventory:", count, "components and", len(blocks), "distinct notices")
+
+
+if __name__ == "__main__":
+    main()

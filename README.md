@@ -2,7 +2,7 @@
 
 [![reader-tests](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml/badge.svg)](https://github.com/sdbzd/et-dps-io/actions/workflows/test.yml)
 
-Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。运行原生程序无需安装 Python、Office 或 WPS。当前为 0.2.0-alpha.6。
+Rust 编写的离线只读解析库和命令行工具，面向 WPS 表格、演示及相关 Office 格式。按文件内容识别 CFB 和 OOXML。运行原生程序无需安装 Python、Office 或 WPS。当前为 0.2.0-rc.1。
 
 ## 使用
 

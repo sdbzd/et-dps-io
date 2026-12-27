@@ -82,9 +82,12 @@ pub(super) fn links(
         let Some((namespace, typ)) = r.attribute("Type").and_then(|t| t.rsplit_once('/')) else {
             continue;
         };
-        if !matches!(namespace, REL | STRICT_REL) {
-            continue;
-        }
+        let typ=match (namespace,typ) {
+            ("http://schemas.microsoft.com/office/2018/10/relationships","comments")=>"modernComments",
+            ("http://schemas.microsoft.com/office/2018/10/relationships","authors")=>"modernAuthors",
+            (REL | STRICT_REL, kind) if !matches!(kind,"modernComments"|"modernAuthors")=>kind,
+            _=>continue,
+        };
         let external = match r.attribute("TargetMode") {
             Some("External") if typ == "hyperlink" => true,
             None | Some("Internal") => false,
@@ -109,6 +112,10 @@ pub(super) fn links(
             typ,
             "slide"
                 | "notesSlide"
+                | "comments"
+                | "commentAuthors"
+                | "modernAuthors"
+                | "modernComments"
                 | "slideMaster"
                 | "slideLayout"
                 | "image"
@@ -142,7 +149,7 @@ pub(super) fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>>
     n.children().find(|x| is(*x, name))
 }
 
-fn paragraphs(n: Node) -> String {
+pub(crate) fn paragraphs(n: Node) -> String {
     n.children()
         .filter(|x| is(*x, "p"))
         .map(|p| {
@@ -293,6 +300,7 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
     let mut targets = HashSet::new();
     let mut order = Vec::new();
     let mut navigation = crate::navigation::Navigation::new();
+    let mut comments = crate::ppt::slide_comments::Comments::new(zip, &relationships);
     if let Some(list) = child(root, "sldIdLst") {
         for entry in list.children().filter(|n| is(*n, "sldId")) {
             let id = entry
@@ -346,8 +354,10 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
             let layout =
                 layers.resolve(zip, &refs, &mut page_shapes, &mut budget, &mut navigation)?;
             super::ppt::geometry::xml_shapes(&mut page_shapes);
-            pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
-                "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
+            let mut page = json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
+                "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))});
+            comments.slide(zip,top,&refs,&mut page);
+            pages.push(page);
         }
     }
     Ok(

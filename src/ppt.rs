@@ -5,6 +5,8 @@ pub(crate) mod geometry;
 mod links;
 #[path = "rich.rs"]
 mod rich;
+#[path = "slide_comments.rs"]
+pub(crate) mod slide_comments;
 #[path = "timing.rs"]
 mod timing;
 use anyhow::{ensure, Context, Result};
@@ -330,6 +332,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
     let document = expect(data, offset(&root)?, 1000)?;
     let slots = image_slots(document, pictures)?;
     let mut links = links::Catalog::read(document)?;
+    let mut comments_left = 65536usize;
     let mut size = None;
     let mut fonts = json!({});
     let mut groups: [Vec<Value>; 3] = Default::default();
@@ -376,6 +379,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                 drawing(slide.data, 0, &mut d, &slots, None, false)?;
                 let mut page = json!({"id":id,"outline":[],"outline_blocks":[],"drawing":d.texts,"shapes":d.shapes});
                 if group == 0 {
+                    page["comments"] = json!([]);
                     page["hidden"] = json!(false);
                     page["timeline"] = json!([]);
                 }
@@ -394,6 +398,7 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                         page["transition"] = transition;
                     }
                     if a.tag == 5000 && group == 0 {
+                        slide_comments::binary(a.data,&mut page,&mut comments_left)?;
                         let timeline = timing::timeline(a.data, &page)?;
                         page["timeline"] = timeline;
                     }
