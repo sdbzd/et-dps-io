@@ -312,3 +312,23 @@ class Features(unittest.TestCase):
             self.assertEqual(sheet["pane"]["topLeftCell"],"B2")
             self.assertEqual(sheet["rows"][0]["hidden"],"1")
             self.assertEqual(float(sheet["columns"][0]["width"]),27.0)
+
+    def test_presentation_group_transform(self):
+        from tempfile import TemporaryDirectory
+        from pptx import Presentation
+        with TemporaryDirectory() as tmp:
+            deck=Presentation()
+            slide=deck.slides.add_slide(deck.slide_layouts[6])
+            group=slide.shapes.add_group_shape()
+            group.shapes.add_textbox(10,20,100,100).text="左"
+            group.shapes.add_textbox(110,120,100,100).text="右"
+            group.left,group.top,group.width,group.height=1000,2000,600,400
+            group._element.grpSpPr.xfrm.set("flipH","1")
+            path=Path(tmp)/"group.pptx"
+            deck.save(path)
+            shape,=self.read(path)["slides"][0]["shapes"]
+            first,second=shape["children"]
+            self.assertEqual(first["group_id"],shape["id"])
+            self.assertEqual(first["box"],[10,20,100,100])
+            self.assertEqual(first["page_box"],[1300,2000,300,200])
+            self.assertEqual(second["page_box"],[1000,2200,300,200])

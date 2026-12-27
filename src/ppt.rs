@@ -2,7 +2,7 @@
 #[path = "timing.rs"]
 mod timing;
 #[path="geometry.rs"]
-mod geometry;
+pub(crate) mod geometry;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

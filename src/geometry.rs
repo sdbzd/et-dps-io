@@ -62,10 +62,18 @@ pub(super) fn place(shape:&mut Value,parent:Option<Group>)->Option<Group>{
     }else{return group};
     let Some(base)=base else{shape["unresolved_geometry"]=json!(true);return group;};
     let m=base.chain(Matrix::orient(anchor,flags,shape["rotation_degrees"].as_f64().unwrap_or_default()));
+    if !project(shape,anchor,m){return group;}
+    if let (Some(inner),Some(g))=(local,&mut group){
+        g.to_page=Matrix::stretch(inner,anchor).map(|scale|m.chain(scale));
+    }
+    group
+}
+
+fn project(shape:&mut Value,anchor:Rect,m:Matrix)->bool{
     let [x,y,r,b]=anchor;
     let corners=[m.point(x,y),m.point(r,y),m.point(r,b),m.point(x,b)];
     if !corners.iter().flatten().all(|p|p.is_finite()){
-        shape["unresolved_geometry"]=json!(true);return group;
+        shape["unresolved_geometry"]=json!(true);return false;
     }
     let mut lo=corners[0];
     let mut hi=lo;
@@ -74,10 +82,37 @@ pub(super) fn place(shape:&mut Value,parent:Option<Group>)->Option<Group>{
     }
     shape["page_box"]=json!([lo[0],lo[1],hi[0]-lo[0],hi[1]-lo[1]]);
     shape["page_corners"]=json!(corners);
-    if let (Some(inner),Some(g))=(local,&mut group){
-        g.to_page=Matrix::stretch(inner,anchor).map(|scale|m.chain(scale));
+    true
+}
+
+// DrawingML uses offset and extent, in EMU. Only convert to corner
+// coordinates for the matrix operations, retaining the original box.
+fn corners(b:&Value)->Option<Rect>{
+    let [x,y,w,h]=rect(b)?;
+    Some([x,y,x+w,y+h])
+}
+
+pub(crate) fn xml_shapes(items:&mut [Value]){
+    fn visit(items:&mut [Value],base:Option<Matrix>,group:Option<&str>){
+        for item in items{
+            if let Some(id)=group{item["group_id"]=json!(id);}
+            let mut nested=None;
+            if let (Some(base),Some(anchor))=(base,corners(&item["box"])){
+                let mut flags=0;
+                if item["flip_h"]==true{flags|=0x40;}
+                if item["flip_v"]==true{flags|=0x80;}
+                let m=base.chain(Matrix::orient(anchor,flags,item["rotation"].as_f64().unwrap_or_default()));
+                if project(item,anchor,m){
+                    nested=corners(&item["child_box"]).and_then(|b|Matrix::stretch(b,anchor)).map(|scale|m.chain(scale));
+                }
+            }else if group.is_some(){item["unresolved_geometry"]=json!(true);}
+            let id=item["id"].as_str().map(str::to_owned);
+            if let Some(children)=item["children"].as_array_mut(){
+                visit(children,nested,id.as_deref());
+            }
+        }
     }
-    group
+    visit(items,Some(Matrix::ID),None);
 }
 
 #[cfg(test)]
