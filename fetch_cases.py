@@ -6,10 +6,14 @@ import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+LO = "cc957e7c78a1099fb194ec3b5b47f95b854fbe14"
 POI = "6776fd3a34045d7cb1b2f9539b34ef9dccddbc59"
 
 
 def sources():
+    for line in Path("lo.sha256").read_text().splitlines():
+        digest, name = line.split()
+        yield name, digest, f"LibreOffice/core/{LO}/sc/qa/unit/data/xls/{name}"
     for line in Path("poi.sha256").read_text().splitlines():
         digest, name = line.split()
         folder = "spreadsheet" if name.endswith((".xls", ".xlsx")) else "slideshow"
