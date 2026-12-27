@@ -128,7 +128,8 @@ pub(super) fn workbook(zip: &mut Zip, book: &mut Value) -> Result<()> {
         let data = xml(zip, path, &mut budget)?;
         let xml_sheet = Document::parse(&data)?;
         super::worksheet::grid(xml_sheet.root_element(), sheet, &rich)?;
-        nav.part(&sheet_rels).worksheet(xml_sheet.root_element(), sheet);
+        nav.part(&sheet_rels)
+            .worksheet(xml_sheet.root_element(), sheet);
         if data.contains("conditionalFormatting") || data.contains("dataValidation") {
             super::worksheet::rules(xml_sheet.root_element(), sheet);
         } else {

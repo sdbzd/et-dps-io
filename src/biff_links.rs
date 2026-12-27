@@ -26,7 +26,9 @@ impl<'a> Input<'a> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into()?))
     }
     fn string(&mut self) -> Result<String> {
-        let n = (self.u32()? as usize).checked_mul(2).context("link length")?;
+        let n = (self.u32()? as usize)
+            .checked_mul(2)
+            .context("link length")?;
         terminated(self.take(n)?)
     }
     fn range(&mut self) -> Result<String> {
@@ -42,7 +44,11 @@ impl<'a> Input<'a> {
     fn url(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         let data = self.take(n)?;
-        let end = data.chunks_exact(2).position(|v| v == [0, 0]).context("unterminated URL")? * 2;
+        let end = data
+            .chunks_exact(2)
+            .position(|v| v == [0, 0])
+            .context("unterminated URL")?
+            * 2;
         // The optional 24-byte serialization suffix is binary, not UTF-16.
         ensure!(matches!(n - end - 2, 0 | 24), "invalid URL suffix");
         utf16(&data[..end])
@@ -51,7 +57,10 @@ impl<'a> Input<'a> {
         let levels = self.u16()?;
         let n = self.u32()? as usize;
         ensure!((1..=32767).contains(&n), "file name length");
-        let ansi = self.take(n)?.strip_suffix(&[0]).context("unterminated file name")?;
+        let ansi = self
+            .take(n)?
+            .strip_suffix(&[0])
+            .context("unterminated file name")?;
         self.take(2)?; // endServer
         ensure!(self.u16()? == 0xdead, "file moniker version");
         self.take(20)?; // reserved
@@ -84,7 +93,10 @@ fn utf16(data: &[u8]) -> Result<String> {
     Ok(String::from_utf16(&units)?)
 }
 fn terminated(data: &[u8]) -> Result<String> {
-    utf16(data.strip_suffix(&[0, 0]).context("unterminated hyperlink")?)
+    utf16(
+        data.strip_suffix(&[0, 0])
+            .context("unterminated hyperlink")?,
+    )
 }
 
 fn contents(data: &[u8], link: &mut Value) -> Result<()> {
@@ -138,9 +150,13 @@ fn join<'a>(bytes: &'a [u8], mut next: &[u8]) -> Result<Cow<'a, [u8]>> {
     let mut data = Cow::Borrowed(bytes);
     while next.len() >= 4 && u16at(next) == 0x3c {
         let size = u16at(&next[2..]) as usize;
-        ensure!(size > 0 && data.len() + size <= 256 * 1024, "hyperlink continuation limit");
-        data.to_mut().extend_from_slice(next.get(4..4+size).context("short link continuation")?);
-        next = &next[4+size..];
+        ensure!(
+            size > 0 && data.len() + size <= 256 * 1024,
+            "hyperlink continuation limit"
+        );
+        data.to_mut()
+            .extend_from_slice(next.get(4..4 + size).context("short link continuation")?);
+        next = &next[4 + size..];
     }
     Ok(data)
 }
@@ -148,7 +164,10 @@ fn join<'a>(bytes: &'a [u8], mut next: &[u8]) -> Result<Cow<'a, [u8]>> {
 fn tooltip(bytes: &[u8], prev: Option<&mut Value>) -> Result<()> {
     let link = prev.context("orphan tooltip")?;
     let mut input = Input(bytes);
-    ensure!(input.u16()? == TIP && link["range"] == input.range()?, "tooltip range mismatch");
+    ensure!(
+        input.u16()? == TIP && link["range"] == input.range()?,
+        "tooltip range mismatch"
+    );
     ensure!((4..=512).contains(&input.0.len()), "tooltip size");
     link["tooltip"] = json!(terminated(input.0)?);
     Ok(())

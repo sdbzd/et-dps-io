@@ -20,13 +20,19 @@ pub(crate) struct Part<'a> {
 
 impl Navigation {
     pub fn new() -> Self {
-        Self { slides: HashMap::new(), remaining: 16 * 1024 * 1024 }
+        Self {
+            slides: HashMap::new(),
+            remaining: 16 * 1024 * 1024,
+        }
     }
     pub fn register(&mut self, path: &str, id: u32, number: usize) {
         self.slides.insert(path.to_owned(), (id, number));
     }
     pub fn part<'a>(&'a mut self, refs: &'a Links) -> Part<'a> {
-        Part { refs, document: self }
+        Part {
+            refs,
+            document: self,
+        }
     }
 }
 
@@ -38,17 +44,25 @@ fn attr(n: Node, link: &mut Value, from: &str, to: &str) {
 
 impl Part<'_> {
     fn resolve(&mut self, n: Node, link: &mut Value, drawing: bool) {
-        let rid = n.attributes().find(|a|
-            a.name() == "id" && matches!(a.namespace(),
+        let rid =
+            n.attributes()
+                .find(|a| {
+                    a.name() == "id"
+                        && matches!(a.namespace(),
                 Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships" |
-                "http://purl.oclc.org/ooxml/officeDocument/relationships")))
-            .map(|a|a.value()).filter(|s| !s.is_empty());
+                "http://purl.oclc.org/ooxml/officeDocument/relationships"))
+                })
+                .map(|a| a.value())
+                .filter(|s| !s.is_empty());
         let Some(id) = rid else {
             if link["location"].as_str().is_some_and(|s| !s.is_empty()) {
                 link["kind"] = json!("internal");
             } else if drawing && link["action"].as_str().is_some_and(|s| !s.is_empty()) {
                 link["kind"] = json!("action");
-                if matches!(link["action"].as_str(), Some("ppaction://hlinksldjump" | "ppaction://hlinkfile" | "ppaction://program")) {
+                if matches!(
+                    link["action"].as_str(),
+                    Some("ppaction://hlinksldjump" | "ppaction://hlinkfile" | "ppaction://program")
+                ) {
                     link["warning"] = json!("missing relationship");
                 }
             } else {
@@ -57,14 +71,14 @@ impl Part<'_> {
             return;
         };
         link["relationship"] = json!(id);
-        let Some((kind,target)) = self.refs.get(id) else {
+        let Some((kind, target)) = self.refs.get(id) else {
             link["warning"] = json!("unresolved relationship");
             return;
         };
         match kind.as_str() {
             "slide" if drawing => {
                 link["kind"] = json!("slide");
-                if let Some(&(slide,number)) = self.document.slides.get(target) {
+                if let Some(&(slide, number)) = self.document.slides.get(target) {
                     link["slide_id"] = json!(slide);
                     link["slide_number"] = json!(number);
                 } else {
@@ -95,7 +109,12 @@ impl Part<'_> {
         if let Some(list) = child(root, "hyperlinks") {
             for n in list.children().filter(|x| is(*x, "hyperlink")) {
                 let mut link = json!({"range":n.attribute("ref")});
-                for (src,dest) in [("location","location"),("display","display"),("tooltip","tooltip"),("targetFrame","target_frame")] {
+                for (src, dest) in [
+                    ("location", "location"),
+                    ("display", "display"),
+                    ("tooltip", "tooltip"),
+                    ("targetFrame", "target_frame"),
+                ] {
                     attr(n, &mut link, src, dest);
                 }
                 self.resolve(n, &mut link, false);
@@ -107,19 +126,28 @@ impl Part<'_> {
 
     pub fn drawing(&mut self, owner: Node, value: &mut Value) {
         let mut items = Vec::new();
-        for n in owner.children().filter(|x|x.is_element()) {
+        for n in owner.children().filter(|x| x.is_element()) {
             let trigger = match n.tag_name().name() {
                 "hlinkClick" => "click",
                 "hlinkHover" | "hlinkMouseOver" => "hover",
                 _ => continue,
             };
             let mut link = json!({"trigger":trigger});
-            for (src,dest) in [("tooltip","tooltip"),("tgtFrame","target_frame"),
-                ("action","action"),("invalidUrl","invalid_url"),("history","history"),
-                ("highlightClick","highlight_click"),("endSnd","end_sound")] {
+            for (src, dest) in [
+                ("tooltip", "tooltip"),
+                ("tgtFrame", "target_frame"),
+                ("action", "action"),
+                ("invalidUrl", "invalid_url"),
+                ("history", "history"),
+                ("highlightClick", "highlight_click"),
+                ("endSnd", "end_sound"),
+            ] {
                 attr(n, &mut link, src, dest);
             }
-            if let Some(jump) = n.attribute("action").and_then(|a|a.strip_prefix("ppaction://hlinkshowjump?jump=")) {
+            if let Some(jump) = n
+                .attribute("action")
+                .and_then(|a| a.strip_prefix("ppaction://hlinkshowjump?jump="))
+            {
                 link["jump"] = json!(jump);
             }
             self.resolve(n, &mut link, true);
@@ -137,7 +165,10 @@ fn missing_or_wrong_relationship_never_binds() {
     let doc = roxmltree::Document::parse(data).unwrap();
     let refs = HashMap::from([
         ("image".into(), ("image".into(), "ppt/media/x.png".into())),
-        ("limit".into(), ("externalHyperlink".into(), "https://example.invalid".into())),
+        (
+            "limit".into(),
+            ("externalHyperlink".into(), "https://example.invalid".into()),
+        ),
     ]);
     let mut nav = Navigation::new();
     nav.remaining = 4;
@@ -145,6 +176,8 @@ fn missing_or_wrong_relationship_never_binds() {
     nav.part(&refs).drawing(doc.root_element(), &mut value);
     let items = value["hyperlinks"].as_array().unwrap();
     assert_eq!(items.len(), 3);
-    assert!(items.iter().all(|x| x["target"].is_null() && x["warning"].is_string()));
+    assert!(items
+        .iter()
+        .all(|x| x["target"].is_null() && x["warning"].is_string()));
     assert_eq!(items[2]["relationship"], "limit");
 }

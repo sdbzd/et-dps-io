@@ -96,7 +96,10 @@ pub(super) fn body(n: Node, nav: &mut crate::navigation::Part<'_>) -> Value {
 fn breaks_and_fields() {
     let xml = r#"<txBody><p><r><t>𠮟</t></r><br/><fld id="3" type="slidenum"><t>7</t></fld></p><p><r><t>字</t></r></p></txBody>"#;
     let doc = roxmltree::Document::parse(xml).unwrap();
-    let data = body(doc.root_element(), &mut crate::navigation::Navigation::new().part(&Default::default()));
+    let data = body(
+        doc.root_element(),
+        &mut crate::navigation::Navigation::new().part(&Default::default()),
+    );
     assert_eq!(data["utf16_len"], 6);
     let f = &data["paragraphs"][0]["runs"][2];
     assert_eq!(f["start"], 3);

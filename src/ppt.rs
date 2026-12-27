@@ -294,7 +294,8 @@ fn drawing(
                             if a.tag == 3998 {
                                 s["outline_index"] = json!(word(a.data, 0)?);
                             } else if a.tag == 4082 {
-                                let next = inner_records.peek().and_then(|r| r.as_ref().ok()).copied();
+                                let next =
+                                    inner_records.peek().and_then(|r| r.as_ref().ok()).copied();
                                 out.links.text(&mut blocks, a, next)?;
                             }
                         }
@@ -367,7 +368,11 @@ pub fn read(data: &[u8], current: &[u8], pictures: &[u8]) -> Result<Value> {
                     "invalid page type"
                 );
                 budget = budget.checked_sub(slide.data.len()).context("page limit")?;
-                let mut d = Drawing { texts: vec![], shapes: vec![], links: &mut links };
+                let mut d = Drawing {
+                    texts: vec![],
+                    shapes: vec![],
+                    links: &mut links,
+                };
                 drawing(slide.data, 0, &mut d, &slots, None, false)?;
                 let mut page = json!({"id":id,"outline":[],"outline_blocks":[],"drawing":d.texts,"shapes":d.shapes});
                 if group == 0 {

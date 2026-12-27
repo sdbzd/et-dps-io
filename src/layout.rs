@@ -47,7 +47,13 @@ pub(super) struct Layers {
     pub(super) masters: BTreeMap<String, Value>,
 }
 
-fn layer(zip: &mut Zip, path: &str, budget: &mut u64, kind: &str, nav: &mut crate::navigation::Part<'_>) -> Result<Value> {
+fn layer(
+    zip: &mut Zip,
+    path: &str,
+    budget: &mut u64,
+    kind: &str,
+    nav: &mut crate::navigation::Part<'_>,
+) -> Result<Value> {
     let raw = xml(zip, path, budget)?;
     let doc = Document::parse(&raw)?;
     let root = doc.root_element();
@@ -74,12 +80,26 @@ impl Layers {
         };
         if !self.layouts.contains_key(path) {
             let layout_refs = links(zip, path, budget)?;
-            let mut layout = layer(zip, path, budget, "sldLayout", &mut navigation.part(&layout_refs))?;
+            let mut layout = layer(
+                zip,
+                path,
+                budget,
+                "sldLayout",
+                &mut navigation.part(&layout_refs),
+            )?;
             if let Some(master) = target(&layout_refs, "slideMaster")? {
                 if !self.masters.contains_key(master) {
                     let master_refs = links(zip, master, budget)?;
-                    self.masters
-                        .insert(master.to_string(), layer(zip, master, budget, "sldMaster", &mut navigation.part(&master_refs))?);
+                    self.masters.insert(
+                        master.to_string(),
+                        layer(
+                            zip,
+                            master,
+                            budget,
+                            "sldMaster",
+                            &mut navigation.part(&master_refs),
+                        )?,
+                    );
                 }
                 layout["master_part"] = json!(master);
                 let masters = self.masters[master]["shapes"]

@@ -30,7 +30,10 @@ fn destination(data: &[u8]) -> Result<(u32, Value)> {
             3 => "location",
             _ => continue,
         };
-        ensure!(item[key].is_null() && r.data.len() <= 131072, "hyperlink field");
+        ensure!(
+            item[key].is_null() && r.data.len() <= 131072,
+            "hyperlink field"
+        );
         item[key] = json!(text(r)?);
     }
     Ok((id, item))
@@ -60,7 +63,9 @@ impl Catalog {
                     continue;
                 }
                 table.charge()?;
-                budget = budget.checked_sub(entry.data.len()).context("hyperlink data limit")?;
+                budget = budget
+                    .checked_sub(entry.data.len())
+                    .context("hyperlink data limit")?;
                 match destination(entry.data) {
                     Ok((id, dest)) => {
                         if table.targets.insert(id, dest).is_some() {
@@ -100,7 +105,11 @@ impl Catalog {
         let id = word(b, 4)?;
         if id != 0 {
             link["id"] = json!(id);
-            if self.targets.get(&id).is_none_or(|item| item["ambiguous"] == true) {
+            if self
+                .targets
+                .get(&id)
+                .is_none_or(|item| item["ambiguous"] == true)
+            {
                 self.warnings += 1;
                 link["unresolved"] = json!(true);
             }
@@ -151,7 +160,9 @@ impl Catalog {
     }
 
     pub fn text(&mut self, blocks: &mut [Value], r: Record, next: Option<Record>) -> Result<()> {
-        let Some(mut link) = self.action(r)? else { return Ok(()); };
+        let Some(mut link) = self.action(r)? else {
+            return Ok(());
+        };
         let Some(block) = blocks.last_mut() else {
             self.warnings += 1;
             return Ok(());
@@ -159,13 +170,19 @@ impl Catalog {
         let len = match block["utf16_len"].as_u64() {
             Some(n) => n as usize,
             None => {
-                let n = block["text"].as_str().unwrap_or_default().encode_utf16().count();
+                let n = block["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .count();
                 block["utf16_len"] = json!(n);
                 n
             }
         };
         // Only pair the immediately following range for this same trigger.
-        if let Some(range) = next.filter(|a| a.tag == 4063 && a.flags >> 4 == r.flags >> 4 && a.data.len() == 8) {
+        if let Some(range) =
+            next.filter(|a| a.tag == 4063 && a.flags >> 4 == r.flags >> 4 && a.data.len() == 8)
+        {
             let start = word(range.data, 0)? as usize;
             let end = word(range.data, 4)? as usize;
             if start < len && start < end && end <= len + 1 {
@@ -196,9 +213,16 @@ fn append(object: &mut Value, link: Value) {
 // blocks with their source identity, so offsets are local to the given text.
 pub(super) fn notes(slide: &mut Value, n: &mut Value) {
     let mut groups = vec![];
-    for (i, block) in n["outline_blocks"].as_array_mut().unwrap().iter_mut().enumerate() {
+    for (i, block) in n["outline_blocks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
         if block["hyperlinks"].is_array() {
-            groups.push(json!({"outline_index":i,"text":block["text"],"hyperlinks":block["hyperlinks"]}));
+            groups.push(
+                json!({"outline_index":i,"text":block["text"],"hyperlinks":block["hyperlinks"]}),
+            );
         }
     }
     for shape in n["shapes"].as_array().unwrap() {
@@ -230,61 +254,80 @@ mod tests {
         b
     }
     fn info(hover: bool, action: u8, jump: u8, id: u32) -> Vec<u8> {
-        let mut b = [0;16];
+        let mut b = [0; 16];
         b[4..8].copy_from_slice(&id.to_le_bytes());
         b[8] = action;
         b[10] = jump;
         b[12] = 7;
-        rec(if hover {31} else {15}, 4082, &rec(0,4083,&b))
+        rec(if hover { 31 } else { 15 }, 4082, &rec(0, 4083, &b))
     }
 
     #[test]
     fn jump_and_hover_in_shape() {
-        let location: Vec<u8> = "257,2,目录".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let external = [rec(0,4051,&21u32.to_le_bytes()),rec(48,4026,&location)].concat();
-        let doc = rec(15,1033,&rec(15,4055,&external));
+        let location: Vec<u8> = "257,2,目录"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let external = [rec(0, 4051, &21u32.to_le_bytes()), rec(48, 4026, &location)].concat();
+        let doc = rec(15, 1033, &rec(15, 4055, &external));
         let mut table = Catalog::read(&doc).unwrap();
-        let client = [info(false,3,2,0),info(true,4,0,21),info(false,1,0,21),info(true,2,0,21)].concat();
-        let shape = [rec(0,0xf00a,&[0;8]),rec(0,0xf011,&client)].concat();
-        let mut drawing = super::super::Drawing {texts:Vec::new(),shapes:Vec::new(),links:&mut table};
-        super::super::drawing(&shape,0,&mut drawing,&[],None,false).unwrap();
+        let client = [
+            info(false, 3, 2, 0),
+            info(true, 4, 0, 21),
+            info(false, 1, 0, 21),
+            info(true, 2, 0, 21),
+        ]
+        .concat();
+        let shape = [rec(0, 0xf00a, &[0; 8]), rec(0, 0xf011, &client)].concat();
+        let mut drawing = super::super::Drawing {
+            texts: Vec::new(),
+            shapes: Vec::new(),
+            links: &mut table,
+        };
+        super::super::drawing(&shape, 0, &mut drawing, &[], None, false).unwrap();
         let actions = drawing.shapes[0]["hyperlinks"].as_array().unwrap();
-        assert_eq!(actions.len(),2);
-        assert_eq!(actions[0]["jump"],"previous");
-        assert_eq!(actions[1]["trigger"],"hover");
-        assert_eq!(actions[1]["id"],21);
-        assert_eq!(table.targets[&21]["location"],"257,2,目录");
-        assert_eq!(table.warnings,0);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["jump"], "previous");
+        assert_eq!(actions[1]["trigger"], "hover");
+        assert_eq!(actions[1]["id"], 21);
+        assert_eq!(table.targets[&21]["location"], "257,2,目录");
+        assert_eq!(table.warnings, 0);
     }
 
     #[test]
     fn range_must_match_trigger_and_text() {
         let mut table = Catalog::default();
         let mut blocks = [json!({"text":"𠮟A"})];
-        let hover = info(true,4,0,99);
-        let action = parse(&hover,0).unwrap();
-        for (flags,end) in [(0,3u32),(16,9),(16,3)] {
-            let range = rec(flags,4063,&[2u32.to_le_bytes(),end.to_le_bytes()].concat());
-            table.text(&mut blocks,action,Some(parse(&range,0).unwrap())).unwrap();
+        let hover = info(true, 4, 0, 99);
+        let action = parse(&hover, 0).unwrap();
+        for (flags, end) in [(0, 3u32), (16, 9), (16, 3)] {
+            let range = rec(
+                flags,
+                4063,
+                &[2u32.to_le_bytes(), end.to_le_bytes()].concat(),
+            );
+            table
+                .text(&mut blocks, action, Some(parse(&range, 0).unwrap()))
+                .unwrap();
         }
         let a = &blocks[0]["hyperlinks"];
-        assert_eq!(a[0]["unresolved_range"],true);
-        assert_eq!(a[1]["unresolved_range"],true);
-        assert_eq!(a[2]["unresolved"],true);
-        assert_eq!(a[2]["start"],2);
-        assert_eq!(a[2]["end"],3);
+        assert_eq!(a[0]["unresolved_range"], true);
+        assert_eq!(a[1]["unresolved_range"], true);
+        assert_eq!(a[2]["unresolved"], true);
+        assert_eq!(a[2]["start"], 2);
+        assert_eq!(a[2]["end"], 3);
     }
 
     #[test]
     fn ambiguous_id_and_truncated_data() {
-        let dest = rec(15,4055,&rec(0,4051,&8u32.to_le_bytes()));
-        let mut table = Catalog::read(&rec(15,1033,&dest.repeat(2))).unwrap();
+        let dest = rec(15, 4055, &rec(0, 4051, &8u32.to_le_bytes()));
+        let mut table = Catalog::read(&rec(15, 1033, &dest.repeat(2))).unwrap();
         let mut shape = json!({});
-        table.shape(&mut shape,&info(false,4,0,8)).unwrap();
-        table.shape(&mut shape,&rec(15,4082,&[0;7])).unwrap();
-        assert_eq!(shape["hyperlinks"][0]["unresolved"],true);
-        assert_eq!(table.warnings,3);
-        table.count=65_536;
-        assert!(table.shape(&mut shape,&info(false,4,0,8)).is_err());
+        table.shape(&mut shape, &info(false, 4, 0, 8)).unwrap();
+        table.shape(&mut shape, &rec(15, 4082, &[0; 7])).unwrap();
+        assert_eq!(shape["hyperlinks"][0]["unresolved"], true);
+        assert_eq!(table.warnings, 3);
+        table.count = 65_536;
+        assert!(table.shape(&mut shape, &info(false, 4, 0, 8)).is_err());
     }
 }

@@ -107,7 +107,8 @@ fn breaks(p:&mut Value, b:&[u8], rows:bool) {
     let mut list=vec![];
     for item in b[2..].chunks_exact(6) {
         let (id,min,max)=(u16at(item),u16at(&item[2..]),u16at(&item[4..]));
-        if min>max || (rows && max>255) || (!rows && id>255) {
+        // HorzBrk allows a 14-bit span, but VertBrk uses a BIFF8 ColU index.
+        if min>=max || (rows && max>16383) || (!rows && id>255) {
             warn(p,key);
             continue;
         }
@@ -303,5 +304,65 @@ pub(crate) fn xml(root:Node, sheet:&mut Value) {
     }
     if !data.is_null() {
         sheet["print_settings"]=data;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_truncated_setup_and_ignores_custom_view() {
+        let mut s=Settings::default();
+        s.read(0x1aa,&[]);
+        s.read(0x14,&[1,0,0,b'X']);
+        s.read(0x1ab,&[]);
+        s.read(0x26,&f64::NAN.to_le_bytes());
+        s.read(0xa1,&[0;33]);
+        s.read(0x1a,&[2,0,1,0]);
+        assert!(s.data.get("odd_header").is_none());
+        for key in ["left","setup","column_breaks"] {
+            assert_eq!(s.data["warnings"][key],true);
+        }
+    }
+
+    #[test]
+    fn extended_horizontal_break_span() {
+        let mut s=Settings::default();
+        s.read(0x1b,&[1,0,9,0,0,0,255,63]);
+        assert_eq!(s.data["row_breaks"][0]["max"],16383);
+        assert!(s.data.get("partial").is_none());
+    }
+
+    #[test]
+    fn separate_even_and_first_page_text() {
+        let mut raw=vec![0;38];
+        raw[..2].copy_from_slice(&0x89cu16.to_le_bytes());
+        raw[28]=3;
+        raw[30]=1;
+        raw[36]=1;
+        raw.extend_from_slice(&[1,0,0,b'X',1,0,1,0x2d,0x4e]);
+        let mut s=Settings::default();
+        s.read(0x89c,&raw);
+        assert_eq!(s.data["even_header"],"X");
+        assert_eq!(s.data["first_footer"],"中");
+        assert!(s.data.get("partial").is_none());
+        raw[12]=1;
+        let mut other=Settings::default();
+        other.read(0x89c,&raw);
+        assert!(other.data.is_null());
+    }
+
+    #[test]
+    fn ignores_nested_view_and_bad_xml_values() {
+        let xml_text=r#"<worksheet><customSheetViews><customSheetView><pageSetup scale="55"/></customSheetView></customSheetViews><pageMargins left="-2" top="NaN" bottom="0.25"/><pageSetup orientation="wrong" fitToHeight="0"/></worksheet>"#;
+        let doc=roxmltree::Document::parse(xml_text).unwrap();
+        let mut s=json!({});
+        xml(doc.root_element(),&mut s);
+        let p=&s["print_settings"];
+        assert_eq!(p["margins_inches"], json!({"bottom":0.25}));
+        assert_eq!(p["fit_to_height"],0);
+        assert_eq!(p["warnings"]["orientation"],true);
+        assert!(p.get("scale_percent").is_none());
     }
 }

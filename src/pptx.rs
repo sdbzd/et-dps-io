@@ -65,7 +65,11 @@ pub(super) fn links(
         .filter(|r| r.is_element())
     {
         let external = r.attribute("TargetMode") == Some("External");
-        if external && !r.attribute("Type").is_some_and(|t| t.ends_with("/hyperlink")) {
+        if external
+            && !r
+                .attribute("Type")
+                .is_some_and(|t| t.ends_with("/hyperlink"))
+        {
             continue;
         }
         let typ = r
@@ -76,9 +80,17 @@ pub(super) fn links(
             .unwrap();
         if typ == "hyperlink" {
             let id = r.attribute("Id").context("hyperlink relationship ID")?;
-            let kind = if external { "externalHyperlink" } else { "hyperlink" };
+            let kind = if external {
+                "externalHyperlink"
+            } else {
+                "hyperlink"
+            };
             let target = r.attribute("Target").unwrap_or_default();
-            ensure!(map.insert(id.to_owned(), (kind.into(), target.into())).is_none(), "duplicate relationship");
+            ensure!(
+                map.insert(id.to_owned(), (kind.into(), target.into()))
+                    .is_none(),
+                "duplicate relationship"
+            );
             continue;
         }
         if !matches!(
@@ -234,7 +246,7 @@ fn shapes(parent: Node, depth: u32, nav: &mut crate::navigation::Part<'_>) -> Re
                         .filter(|n| is(*n, "tc"))
                         .map(|c| {
                             child(c, "txBody")
-                                .map(|body|super::xmltext::body(body, nav))
+                                .map(|body| super::xmltext::body(body, nav))
                                 .unwrap_or(Value::Null)
                         })
                         .collect();
@@ -289,9 +301,9 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                 "invalid slide link"
             );
             navigation.register(path, id, order.len() + 1);
-            order.push((id,path));
+            order.push((id, path));
         }
-        for (id,path) in order {
+        for (id, path) in order {
             let raw = xml(zip, path, &mut budget)?;
             let slide = Document::parse(&raw)?;
             let top = slide.root_element();
@@ -318,13 +330,16 @@ pub fn read(zip: &mut Zip) -> Result<Value> {
                         }
                         notes = child(sp, "txBody").map(paragraphs);
                         let note_refs = links(zip, target, &mut budget)?;
-                        notes_rich = child(sp, "txBody").map(|body|super::xmltext::body(body, &mut navigation.part(&note_refs)));
+                        notes_rich = child(sp, "txBody").map(|body| {
+                            super::xmltext::body(body, &mut navigation.part(&note_refs))
+                        });
                     }
                 }
             }
             let mut page_shapes = shapes(tree, 0, &mut navigation.part(&refs))?;
             super::charts::slide(zip, &mut budget, &refs, &mut page_shapes, &mut parts)?;
-            let layout = layers.resolve(zip, &refs, &mut page_shapes, &mut budget, &mut navigation)?;
+            let layout =
+                layers.resolve(zip, &refs, &mut page_shapes, &mut budget, &mut navigation)?;
             super::ppt::geometry::xml_shapes(&mut page_shapes);
             pages.push(json!({"id":id,"layout_part":layout,"transition":layout::transition(top),"timeline":layout::timing(top),
                 "show_master_shapes":!matches!(top.attribute("showMasterSp"),Some("false"|"0")),"shapes":page_shapes,"notes":notes,"notes_rich_text":notes_rich,"relationships":refs,"hidden":matches!(top.attribute("show"),Some("false"|"0"))}));
